@@ -6,10 +6,11 @@ import json
 import logging
 import sqlite3
 import threading
+from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from src.community.knowledge_base.common import (
     derive_global_doc_id,
@@ -21,6 +22,7 @@ from src.community.knowledge_base.common import (
 )
 from src.community.knowledge_base.ingestion import list_ingestion_records
 from src.community.knowledge_base.structured_document import load_structured_document
+from src.community.knowledge_base.telemetry import observe, retrieval_attributes
 from src.community.knowledge_base.user_store import list_user_records
 from src.config.knowledge_base_config import get_knowledge_base_config
 from src.config.paths import get_paths
@@ -52,7 +54,7 @@ class IndexedDocument:
 
 
 def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _owner_value(value: str | None) -> str:
@@ -229,6 +231,7 @@ def _iter_user_documents(user_id: str, doc_id_set: set[str]) -> Iterable[Indexed
     return documents
 
 
+@observe("fts.resolve_documents", count_result=True)
 def resolve_documents_for_doc_ids(
     *,
     thread_id: str | None,
@@ -338,10 +341,13 @@ def _needs_reindex(connection: sqlite3.Connection, document: IndexedDocument) ->
     )
 
 
+@observe("fts.ensure_index")
 def ensure_documents_indexed(documents: list[IndexedDocument]) -> None:
+    retrieval_attributes(document_count=len(documents), indexed_count=0)
     if not documents:
         return
 
+    indexed_count = 0
     connection = _connect()
     try:
         _ensure_schema(connection)
@@ -355,6 +361,8 @@ def ensure_documents_indexed(documents: list[IndexedDocument]) -> None:
                 except OSError:
                     continue
                 rows = _paragraph_rows(document)
+                indexed_count += 1
+                retrieval_attributes(indexed_count=indexed_count)
                 with connection:
                     connection.execute(
                         "DELETE FROM paragraph_fts WHERE scope = ? AND owner_id = ? AND doc_id = ?",
@@ -476,6 +484,7 @@ def _candidate_limit(top_k: int) -> int:
     return max(DEFAULT_CANDIDATE_LIMIT, top_k * 40)
 
 
+@observe("fts.scoped_search", count_result=True)
 def _search_rows(
     connection: sqlite3.Connection,
     *,
@@ -551,6 +560,7 @@ def _score_row(query: str, row: sqlite3.Row) -> tuple[int, int, int, int]:
     )
 
 
+@observe("fts.search", count_result=True)
 def search_keyword_documents(
     query: str,
     *,
@@ -561,6 +571,8 @@ def search_keyword_documents(
 ) -> list[dict[str, Any]]:
     from src.community.knowledge_base.paragraph_store import (
         get_global_doc_ids_in_db,
+    )
+    from src.community.knowledge_base.paragraph_store import (
         search_fts as _search_paragraph_fts,
     )
 
@@ -573,6 +585,7 @@ def search_keyword_documents(
     # goes through the existing lazy-index flow.
     db_global_ids = get_global_doc_ids_in_db(clean_ids)
     remaining_ids = [d for d in clean_ids if d not in db_global_ids]
+    retrieval_attributes(document_count=len(clean_ids), global_count=len(db_global_ids), fallback=bool(remaining_ids))
 
     results: list[dict[str, Any]] = []
 

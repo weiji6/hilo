@@ -63,6 +63,7 @@ from src.community.knowledge_base.reading_state import (
     latest_human_index,
 )
 from src.community.knowledge_base.source_evidence import page_kind, search_body_pages
+from src.community.knowledge_base.telemetry import observe, retrieval_attributes, retrieval_outcome, retrieval_results
 
 BOOK_SEARCH_TOP_K = 20
 KNOWLEDGE_SEARCH_TOP_K = 6
@@ -354,6 +355,7 @@ def _entry_matches_any_knowledge_folder(entry: BookCatalogEntry, knowledge_folde
     return any(entry_folder == folder or entry_folder.startswith(f"{folder}/") for folder in knowledge_folders)
 
 
+@observe("catalog.visibility", count_result=True)
 def _visible_catalog_entries(
     *,
     thread_id: str | None,
@@ -449,6 +451,7 @@ def _normalize_doc_id_match_key(value: str) -> str:
     return re.sub(r"\s+", "", value).strip()
 
 
+@observe("document.resolve_id")
 def _resolve_requested_doc_ids(
     requested_doc_ids: list[str] | None,
     *,
@@ -601,6 +604,7 @@ def _build_citation(
     )
 
 
+@observe("citation.register")
 def _build_locate_excerpt_citation(
     *,
     document: LocatedDocument,
@@ -645,6 +649,7 @@ def _looks_like_navigation_page(page_text: str) -> bool:
     return page_kind(page_text) == "toc"
 
 
+@observe("document.navigation", count_result=True)
 def _build_navigation_locate_preview(
     *,
     payload: dict[str, Any],
@@ -814,6 +819,7 @@ def _format_locate_call_template(doc_id: str) -> str:
 
 
 @tool("book_search", parse_docstring=True)
+@observe("book_search", tool=True)
 def book_search_tool(
     runtime: ToolRuntime[ContextT, ThreadState],
     query: str,
@@ -856,6 +862,7 @@ def book_search_tool(
     raw_knowledge_folders = _split_loose_delimited_values(knowledge_folders) or []
     parsed_knowledge_folders = _parse_knowledge_folders(knowledge_folders)
     if not parsed_knowledge_folders:
+        retrieval_outcome("rejected")
         logger.info(
             "Book search rejected: query=%r reason=missing_knowledge_folders elapsed_ms=%.1f",
             query,
@@ -866,6 +873,7 @@ def book_search_tool(
             reason="Error: `book_search` 禁止整库全量搜索，必须传入 `knowledge_folders`。",
         )
     if any(_looks_like_virtual_knowledge_folder_label(folder) for folder in raw_knowledge_folders):
+        retrieval_outcome("rejected")
         logger.info(
             "Book search rejected: query=%r reason=virtual_folder_labels elapsed_ms=%.1f",
             query,
@@ -876,6 +884,7 @@ def book_search_tool(
             reason="Error: 你传入的 `knowledge_folders` 是层级标签（如 `用户书籍`、`核心通用书`），不是知识库逻辑目录。",
         )
     if any(_looks_like_local_filesystem_path(folder) for folder in raw_knowledge_folders):
+        retrieval_outcome("rejected")
         logger.info(
             "Book search rejected: query=%r reason=local_filesystem_path elapsed_ms=%.1f",
             query,
@@ -886,6 +895,7 @@ def book_search_tool(
             reason="Error: 你传入的 `knowledge_folders` 看起来像本地 sandbox 路径或文件名，不是知识库逻辑目录。",
         )
     if not any(_entry_matches_any_knowledge_folder(entry, parsed_knowledge_folders) for entry in visible_entries):
+        retrieval_outcome("rejected")
         logger.info(
             "Book search rejected: query=%r reason=folder_not_visible visible_entries=%s parsed_knowledge_folders=%s elapsed_ms=%.1f",
             query,
@@ -908,6 +918,7 @@ def book_search_tool(
         folder_paths=parsed_knowledge_folders,
         entries=visible_entries,
     )
+    retrieval_results(len(candidates))
     logger.info(
         "Book search catalog phase complete: query=%r candidates=%s visible_entries=%s parsed_knowledge_folders=%s elapsed_ms=%.1f",
         query,
@@ -999,6 +1010,7 @@ def book_search_tool(
 
 
 @tool("knowledge_search", args_schema=KnowledgeSearchArgs)
+@observe("knowledge_search", tool=True)
 def knowledge_search_tool(
     runtime: ToolRuntime[ContextT, ThreadState] | None = None,
     query: str = "",
@@ -1040,6 +1052,7 @@ def knowledge_search_tool(
     started_at = time.perf_counter()
     try:
         if doc_ids or scopes or knowledge_folders:
+            retrieval_outcome("rejected")
             logger.info(
                 "Knowledge search rejected deprecated routing args: query=%r doc_ids=%s scopes=%r knowledge_folders=%s",
                 query,
@@ -1081,6 +1094,7 @@ def knowledge_search_tool(
             target_state=target_state,
             top_k=KNOWLEDGE_SEARCH_TOP_K,
         )
+        retrieval_results(len(results))
         logger.info(
             "Knowledge task-memory search complete: query=%r results=%s elapsed_ms=%.1f",
             query,
@@ -1089,6 +1103,7 @@ def knowledge_search_tool(
         )
         output = render_task_memory_matches(results, heading="## 检索结果")
     except Exception as e:
+        retrieval_outcome("error", error=e)
         logger.exception(
             "Knowledge task-memory search exception: query=%r elapsed_ms=%.1f",
             query,
@@ -1123,6 +1138,7 @@ def _bounded_locate_range(doc_id, page_no, page_no_end, pdf_page_no, pdf_page_no
 
 
 @tool("knowledge_locate", parse_docstring=True)
+@observe("knowledge_locate", tool=True)
 def knowledge_locate_tool(
     runtime: ToolRuntime[ContextT, ThreadState],
     doc_id: str,
@@ -1174,6 +1190,7 @@ def knowledge_locate_tool(
     )
     doc_id = str(doc_id or "").strip()
     if not doc_id:
+        retrieval_outcome("rejected")
         log_subtask_event(
             "knowledge_locate_missing_document_id",
             trace_id=runtime_context.get("trace_id"),
@@ -1207,8 +1224,10 @@ def knowledge_locate_tool(
             visible_entries=visible_entries,
         )
         if ambiguous_doc_ids:
+            retrieval_outcome("rejected")
             return f"Error: 当前 `knowledge_locate` 传入的 `doc_id` 去除空格后匹配到多个候选：{_format_doc_ids_json(ambiguous_doc_ids)}。请改用 `book_search` / `knowledge_search` 返回的原样 `doc_id`。"
         if missing_doc_ids:
+            retrieval_outcome("rejected")
             return f"Error: 当前 `knowledge_locate` 传入的 `doc_id` 在可见资料范围内不存在：{_format_doc_ids_json(missing_doc_ids)}。请使用 `book_search` / `knowledge_search` 返回的原样 `doc_id`。"
         resolved_doc_id = resolved_doc_ids[0] if resolved_doc_ids else doc_id
 
@@ -1220,17 +1239,21 @@ def knowledge_locate_tool(
         if document is None:
             document = locate_document(thread_id, user_id=user_id, doc_id=resolved_doc_id)
     except Exception as e:
+        retrieval_outcome("error", error=e)
         return f"Error locating document: {e}"
     if not document:
+        retrieval_results(0)
         return "No structured document found for the requested doc_id."
 
     if queries is not None and any(value is not None for value in (page_no, page_no_end, pdf_page_no, pdf_page_no_end)):
+        retrieval_outcome("rejected")
         return "Error: queries and explicit page ranges are separate modes; choose one."
     navigation_mode = queries is None and (page_no is None and page_no_end is None and pdf_page_no is None and pdf_page_no_end is None)
     multi_page_mode = (page_no is not None and page_no_end is not None and page_no_end != page_no) or (pdf_page_no is not None and pdf_page_no_end is not None and pdf_page_no_end != pdf_page_no)
 
     if navigation_mode:
         previews = _build_navigation_locate_preview(payload=document.payload)
+        retrieval_results(len(previews))
         if not previews:
             return "No navigation preview available for the requested document."
 
@@ -1275,8 +1298,11 @@ def knowledge_locate_tool(
         else:
             excerpts = extract_document_context(payload=document.payload, **bounded_args)
     except Exception as e:
+        retrieval_outcome("rejected" if isinstance(e, ValueError) else "error", error=e)
         return f"Error extracting source context: {e}"
 
+    retrieval_results(len(excerpts))
+    retrieval_attributes(page_count=len(document.payload.get("pages", [])))
     if not excerpts:
         return "No matching body/page context found. " + " ".join(continuation_notices)
 

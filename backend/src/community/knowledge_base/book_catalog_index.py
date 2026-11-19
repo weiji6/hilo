@@ -16,11 +16,12 @@ import logging
 import sqlite3
 import threading
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from src.community.knowledge_base.common import tokenize_search_text
+from src.community.knowledge_base.telemetry import observe, retrieval_attributes, retrieval_outcome
 from src.config.paths import get_paths
 
 if TYPE_CHECKING:
@@ -156,7 +157,7 @@ def _write_build_state(
             mtime_sig,
             CATALOG_SCHEMA_VERSION,
             entry_count,
-            datetime.now(timezone.utc).isoformat(),
+            datetime.now(UTC).isoformat(),
         ),
     )
 
@@ -316,7 +317,7 @@ def save_catalog_to_db(
     try:
         tid = thread_id or ""
         uid = user_id or ""
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(UTC).isoformat()
         rows = [_entry_to_row(entry, tid, uid, now) for entry in entries]
 
         conn = _connect()
@@ -365,9 +366,11 @@ def clear_global_catalog_cache() -> None:
             _GLOBAL_CACHE = None
 
 
-def load_global_entries_from_db() -> "list[BookCatalogEntry] | None":
+@observe("catalog.global_cache")
+def load_global_entries_from_db() -> list[BookCatalogEntry] | None:
     """Load global entries, coalescing cold reads and detecting external commits."""
     global _GLOBAL_CACHE
+    retrieval_attributes(cache_hit=False)
     with _GLOBAL_CACHE_LOCK:
         try:
             path = _db_path().resolve()
@@ -384,6 +387,7 @@ def load_global_entries_from_db() -> "list[BookCatalogEntry] | None":
             identity, conn, cached_version, entries = _GLOBAL_CACHE
             version = conn.execute("PRAGMA data_version").fetchone()[0]
             if entries is not None and version == cached_version:
+                retrieval_attributes(cache_hit=True)
                 return _copy_global_entries(entries)
             # Hold a consistent snapshot while serializing; do not associate a
             # concurrent writer's newer data_version with this older snapshot.
@@ -399,7 +403,8 @@ def load_global_entries_from_db() -> "list[BookCatalogEntry] | None":
             after = conn.execute("PRAGMA data_version").fetchone()[0]
             _GLOBAL_CACHE = (identity, conn, version, entries if version == after else None)
             return _copy_global_entries(entries) if entries else None
-        except Exception:
+        except Exception as exc:
+            retrieval_outcome("error", error=exc)
             if _GLOBAL_CACHE is not None:
                 _GLOBAL_CACHE[1].close()
                 _GLOBAL_CACHE = None
@@ -407,7 +412,7 @@ def load_global_entries_from_db() -> "list[BookCatalogEntry] | None":
             return None
 
 
-def bulk_update_catalog_folder(updates: list[tuple[str, "str | None"]]) -> None:
+def bulk_update_catalog_folder(updates: list[tuple[str, str | None]]) -> None:
     """Bulk update ``folder_path`` for a list of ``(filename, new_folder)`` pairs.
 
     Only touches global-scope entries (``cache_thread_id=''``, ``cache_user_id=''``).

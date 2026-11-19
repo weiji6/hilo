@@ -27,3 +27,10 @@ storage paths remain supported. Prior-task memory can be disabled with
 
 Run `make test` from the project root for framework regressions. The inherited
 suite also includes provider/parser and historical application tests.
+
+Retrieval emits structured `HILO_RETRIEVAL` spans to normal INFO service logs by
+default. Summarize latency, errors, and empty results from a captured log using
+`uv run python -m src.community.knowledge_base.telemetry_report /path/to/service.log`;
+add `--trace-id ID` for individual spans or `--json` for structured output.
+See [retrieval observability](../docs/architecture.md#retrieval-observability)
+for instrumented phases, environment settings, and measurement boundaries.

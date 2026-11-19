@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from src.community.knowledge_base.common import resolve_project_path
+from src.community.knowledge_base.telemetry import observe, retrieval_outcome
 from src.config.knowledge_base_config import get_knowledge_base_config
 
 logger = logging.getLogger(__name__)
@@ -126,6 +127,7 @@ def _build_catalog_to_db_id_map(conn: sqlite3.Connection, catalog_ids: list[str]
     return result
 
 
+@observe("fts.resolve_global_ids")
 def get_global_doc_ids_in_db(doc_ids: list[str]) -> set[str]:
     """Return the subset of doc_ids (catalog format) that exist in paragraphs.db.
 
@@ -144,11 +146,13 @@ def get_global_doc_ids_in_db(doc_ids: list[str]) -> set[str]:
             return set(_build_catalog_to_db_id_map(conn, doc_ids).keys())
         finally:
             conn.close()
-    except Exception:
+    except Exception as exc:
+        retrieval_outcome("error", error=exc)
         logger.debug("paragraph_store: get_global_doc_ids_in_db failed", exc_info=True)
         return set()
 
 
+@observe("fts.global_search", count_result=True)
 def search_fts(
     query: str,
     *,
@@ -196,7 +200,8 @@ def search_fts(
             rows = conn.execute(sql, params).fetchall()
         finally:
             conn.close()
-    except Exception:
+    except Exception as exc:
+        retrieval_outcome("error", error=exc)
         logger.debug("paragraph_store: search_fts failed", exc_info=True)
         return []
 
@@ -305,6 +310,7 @@ def lookup_global_book_meta_by_filename(filename: str) -> dict[str, Any] | None:
 
 
 @lru_cache(maxsize=256)
+@observe("document.sqlite_cache_miss")
 def _load_payload_cached(db_path_str: str, doc_id: str) -> dict[str, Any] | None:
     """Inner cached loader — keyed by (db_path, doc_id) so the cache auto-scopes to one DB."""
     try:
@@ -336,11 +342,13 @@ def _load_payload_cached(db_path_str: str, doc_id: str) -> dict[str, Any] | None
             )
         finally:
             conn.close()
-    except Exception:
+    except Exception as exc:
+        retrieval_outcome("error", error=exc)
         logger.debug("paragraph_store: failed to load doc_id=%s from DB", doc_id, exc_info=True)
         return None
 
 
+@observe("document.load_sqlite")
 def load_structured_payload_from_db(doc_id: str) -> dict[str, Any] | None:
     """Return the structured-document payload for doc_id from paragraphs.db.
 

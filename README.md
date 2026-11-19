@@ -131,6 +131,31 @@ UTF-8 Markdown/TXT 在本地解析，无需 OCR 服务。`make config` 复制的
 `knowledge/docs` 的 Markdown/TXT 可通过 `make index-knowledge` 建立索引，也可直接定位正文并引用。
 已存在上传处理记录的文件按记录状态处理，避免重复索引原始文本和结构化产物。
 
+## 检索耗时与链路追踪
+
+后端默认输出带 `HILO_RETRIEVAL` 标记的结构化耗时日志，覆盖书目加载与筛选、文档加载、
+正文页分类与匹配、FTS、向量嵌入与检索、重试等待及引用登记。每次调用包含 trace/span 关联、
+阶段总耗时与自身耗时、结果数及错误/空结果状态。新增事件不记录查询、文档正文或凭据。
+
+更新代码后重启后端，收集实际请求，再从项目根目录运行：
+
+```bash
+docker compose -p hilo -f docker/compose.hilo.yaml logs --no-color --since 30m \
+  gateway langgraph > /tmp/hilo-retrieval.log
+cd backend
+uv run python -m src.community.knowledge_base.telemetry_report /tmp/hilo-retrieval.log
+# 查看一次调用的各阶段；TRACE_ID 从结构化日志复制
+uv run python -m src.community.knowledge_base.telemetry_report /tmp/hilo-retrieval.log --trace-id TRACE_ID
+```
+
+汇总包含调用数、平均值、P50/P95、最大耗时、累计自身耗时、错误率、空结果率、缓存命中率、回退比例与慢调用数；
+`--json` 可导出用于进一步分析。每个 ROOT 是一次工具/检索调用，子阶段耗时不能再累加到 ROOT；
+模型生成和工具调用之间的编排等待不包含在内。可用 `--thread-id THREAD_ID` 关联同一对话的多次调用。
+默认慢调用阈值为 1000 ms，使用
+`HILO_RETRIEVAL_SLOW_MS` 调整，`HILO_RETRIEVAL_TRACE_ENABLED=false` 关闭；保留对应
+`DEER_FLOW_*` 别名兼容。完整计时需保留 INFO 日志。指标口径、关联方式和优化建议见
+[检索可观测性](docs/architecture.md#retrieval-observability)。
+
 ## 架构
 
 ```mermaid

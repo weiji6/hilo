@@ -20,6 +20,8 @@ from src.community.knowledge_base.citations import (
     rewrite_numbered_citations,
 )
 from src.community.knowledge_base.retriever import get_embedding_model, get_qdrant_client
+from src.community.knowledge_base.telemetry import observe, retrieval_outcome, retrieval_span
+from src.community.knowledge_base.vector_telemetry import TimedEmbeddings
 from src.config.knowledge_base_config import get_knowledge_base_config
 
 logger = logging.getLogger(__name__)
@@ -209,6 +211,7 @@ def build_task_memory_citation_registry(
 
 
 
+@observe("memory.prepare_citations", count_result=True)
 def prepare_task_memory_matches_for_injection(
     results: list[dict[str, Any]],
     *,
@@ -247,6 +250,7 @@ def prepare_task_memory_matches_for_injection(
     return prepared
 
 
+@observe("memory.search_prepare", count_result=True)
 def search_and_prepare_task_memory(
     *,
     query: str,
@@ -352,6 +356,7 @@ def _build_task_memory_embedding_text(
     )
 
 
+@observe("memory.ensure_collection")
 def _ensure_task_memory_collection() -> tuple[Any, Any, str]:
     config = get_knowledge_base_config()
     if not config.enabled or config.embedding is None:
@@ -364,7 +369,8 @@ def _ensure_task_memory_collection() -> tuple[Any, Any, str]:
     try:
         client.get_collection(collection_name=collection_name)
     except Exception:
-        sample_embedding = embeddings.embed_query("task-memory-collection-probe")
+        with retrieval_span("embedding.collection_probe"):
+            sample_embedding = embeddings.embed_query("task-memory-collection-probe")
         client.create_collection(
             collection_name=collection_name,
             vectors_config=VectorParams(
@@ -459,6 +465,7 @@ def upsert_task_memory_record(
     return record_id
 
 
+@observe("memory.search", count_result=True)
 def search_task_memory(
     query: str,
     *,
@@ -467,6 +474,7 @@ def search_task_memory(
     task_level: str | None = None,
 ) -> list[dict[str, Any]]:
     if not _task_memory_enabled():
+        retrieval_outcome("disabled")
         return []
     normalized_query = str(query or "").strip()
     normalized_title = normalize_task_title(title)
@@ -475,12 +483,13 @@ def search_task_memory(
 
     try:
         client, embeddings, collection_name = _ensure_task_memory_collection()
-    except Exception:
+    except Exception as exc:
+        retrieval_outcome("error", error=exc)
         return []
     vector_store = QdrantVectorStore(
         client=client,
         collection_name=collection_name,
-        embedding=embeddings,
+        embedding=TimedEmbeddings(embeddings),
     )
 
     search_text = "\n".join(
@@ -494,11 +503,13 @@ def search_task_memory(
     results: list = []
     for _attempt in range(1, _EMBED_RETRY_ATTEMPTS + 1):
         try:
-            results = vector_store.similarity_search_with_score(
-                search_text,
-                k=max(top_k, 3),
-                score_threshold=0.0,
-            )
+            with retrieval_span("vector.similarity_search") as span:
+                span.set(attempt=_attempt)
+                results = vector_store.similarity_search_with_score(
+                    search_text,
+                    k=max(top_k, 3),
+                    score_threshold=0.0,
+                )
             break
         except Exception as exc:
             if not _retryable_embedding_exception(exc) or _attempt >= _EMBED_RETRY_ATTEMPTS:
@@ -510,7 +521,8 @@ def search_task_memory(
                 exc,
                 _EMBED_RETRY_DELAY_SECONDS,
             )
-            sleep(_EMBED_RETRY_DELAY_SECONDS)
+            with retrieval_span("memory.retry_wait"):
+                sleep(_EMBED_RETRY_DELAY_SECONDS)
 
     min_score = float(get_knowledge_base_config().retrieval.score_threshold or 0.0)
     ranked: list[dict[str, Any]] = []

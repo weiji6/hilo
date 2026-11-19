@@ -25,6 +25,7 @@ from src.community.knowledge_base.common import (
 )
 from src.community.knowledge_base.ingestion import list_ingestion_records
 from src.community.knowledge_base.structured_document import load_structured_document
+from src.community.knowledge_base.telemetry import observe, retrieval_attributes
 from src.community.knowledge_base.user_store import list_user_records
 from src.config.knowledge_base_config import get_knowledge_base_config
 from src.config.paths import get_paths
@@ -570,6 +571,7 @@ def _expand_book_catalog_results(
     return selected[:limit]
 
 
+@observe("catalog.file_scan", count_result=True)
 def _build_global_entries(
     docs_root: Path,
     metadata_index: dict[str, CatalogMetadataRecord],
@@ -785,6 +787,7 @@ def _build_user_entries(
 
 
 
+@observe("catalog.load", count_result=True)
 def list_book_catalog(
     thread_id: str | None = None,
     user_id: str | None = None,
@@ -813,6 +816,7 @@ def list_book_catalog(
     # 全局书目直接从 SQLite 读取（由 ingest_structured_docs_to_db.py 维护，不做缓存）。
     # SQLite 不存在或为空时降级到文件扫描（仅首次部署/未跑 ingest 时触发）。
     global_entries = load_global_entries_from_db()
+    retrieval_attributes(fallback=global_entries is None)
     if global_entries is None:
         metadata_index = _load_book_metadata_index(docs_root)
         global_entries = _build_global_entries(docs_root, metadata_index, include_search_content=include_search_content)
@@ -843,6 +847,7 @@ def list_book_catalog(
         len(global_entries), user_count, thread_count, len(entries),
         thread_id, bool(user_id), caller or "", (time.perf_counter() - started_at) * 1000,
     )
+    retrieval_attributes(global_count=len(global_entries), user_count=user_count, thread_count=thread_count)
     return entries
 
 
@@ -1122,6 +1127,7 @@ def render_book_catalog_directory_tree(
     return rendered
 
 
+@observe("catalog.rank", count_result=True)
 def search_book_catalog(
     query: str,
     thread_id: str | None = None,
@@ -1147,6 +1153,7 @@ def search_book_catalog(
         folder_paths=folder_paths,
     )
     tokens = tokenize_search_text(query)
+    retrieval_attributes(candidate_count=len(catalog_entries))
     if not catalog_entries or not tokens:
         logger.info(
             "Book catalog search short-circuit: query=%r catalog_entries=%s token_count=%s elapsed_ms=%.1f",

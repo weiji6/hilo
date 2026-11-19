@@ -61,6 +61,102 @@ requests may route sources once, dispatch scoped research lanes, and synthesize
 structured child results. The bounds limit orchestration work rather than truncate
 answers. Child agents receive the same domain instructions.
 
+## Retrieval observability
+
+`src/community/knowledge_base/telemetry.py` emits structured `HILO_RETRIEVAL`
+events through the `hilo.retrieval` logger at INFO level. This is enabled by default
+and uses the existing service log handlers, with no external tracing backend,
+credentials, additional dependencies, or response/schema changes. Restart/rebuild
+the backend services after updating code to start collecting events.
+
+Each completed synchronous span records `trace_id`, `span_id`, `parent_span_id`,
+`root_span_id`, operation, start timestamp/offset, `elapsed_ms`, `self_ms`, outcome,
+and applicable numeric work counters. `elapsed_ms` includes children; `self_ms`
+subtracts direct child durations. Nested durations must not be added to root
+latency. Roots represent individual tool/retrieval calls, not whole chat requests;
+LLM generation, orchestration gaps, HTTP queuing, and streaming are outside these
+timings. This complements the optional LangSmith tracing configuration.
+
+Tool calls inherit a supplied runtime/context trace ID or run ID (including
+runtime configuration metadata); otherwise they receive a fresh trace ID.
+Available thread/subtask IDs allow correlation with existing service logs. Each
+tool call keeps a distinct root span even when several calls share one trace.
+ContextVar scopes isolate simultaneous calls; there is no unbounded process-local
+metrics registry. Events contain no query text, document identifiers, paths,
+source text, user IDs, credentials, vectors, or exception messages. Existing
+application logs have their own content policies; this restriction applies to
+the new timing events.
+
+Instrumented phases include:
+
+- `book_search`: catalog loading, SQLite-to-file fallback, visibility filtering,
+  catalog ranking, candidate counts, and rejected folder arguments.
+  `catalog.global_cache` records per-call hits of the existing shared global
+  catalog cache; private user/thread entries remain outside that cache.
+- `knowledge_locate`: exact-ID resolution, document loading from SQLite/file,
+  navigation or explicit-page extraction, body-page classification, topic ranking,
+  and citation registration. Body search records total/body pages, topic count,
+  missing-topic count, and returned-page count. `document.sqlite_cache_miss`
+  appears only when the existing in-process payload cache must perform a load.
+- Keyword retrieval: document resolution, global/scoped FTS, lazy index checks
+  and rebuild counts, result ranking/deduplication, and returned hits.
+- Vector and historical-task retrieval: initialization, embedding calls,
+  similarity search, score-threshold fallback, retry attempts, retry waits, and
+  citation preparation. Similarity-search elapsed time includes embedding;
+  its self time includes provider/vector-store work other than child embedding
+  spans and is not a pure Qdrant server latency measurement.
+  `embedding.documents` under initialization exposes dimension-validation calls
+  made by the vector-store constructor, separately from query embeddings.
+
+`HILO_RETRIEVAL_TRACE_ENABLED=false` disables timing events.
+`HILO_RETRIEVAL_SLOW_MS` sets the slow-span threshold (default `1000` ms);
+slow roots emit WARNING while other completed spans emit INFO. The corresponding
+`DEER_FLOW_RETRIEVAL_TRACE_ENABLED` and `DEER_FLOW_RETRIEVAL_SLOW_MS` aliases remain
+supported, with Hilo settings taking precedence. Invalid slow thresholds fall
+back to the default. Keep INFO logging enabled to collect complete distributions;
+WARNING-only logs would bias the report toward slow calls.
+
+Collect both backend services and analyze the log locally:
+
+```bash
+# Run at the repository root. The selected time window defines the sample.
+docker compose -p hilo -f docker/compose.hilo.yaml logs --no-color --since 30m \
+  gateway langgraph > /tmp/hilo-retrieval.log
+cd backend
+uv run python -m src.community.knowledge_base.telemetry_report /tmp/hilo-retrieval.log
+uv run python -m src.community.knowledge_base.telemetry_report /tmp/hilo-retrieval.log --json
+uv run python -m src.community.knowledge_base.telemetry_report /tmp/hilo-retrieval.log \
+  --trace-id TRACE_ID
+# Follow separate tool traces in one chat when no shared run/trace ID is supplied.
+uv run python -m src.community.knowledge_base.telemetry_report /tmp/hilo-retrieval.log \
+  --thread-id THREAD_ID
+```
+
+The report also accepts stdin or multiple log files. It groups stages by root
+operation and reports count, average, nearest-rank P50/P95, maximum latency,
+cumulative self time, error/empty percentages, rejected/disabled counts, and slow
+counts. Error percentages count `error` outcomes, including caught failures at
+instrumented boundaries. Retry-attempt errors can coexist with a successful root.
+Empty percentages use only successful calls with measured result counts;
+rejected, disabled, and errored calls are excluded from that denominator. A `-`
+means there are no eligible result measurements. JSON includes the denominator
+as `measured_results`. Root and stage rows are kept separate to avoid counting
+child spans as additional tool invocations. `cache%` and `fall%` measure cache hits
+and fallback rates among spans that record the corresponding flag, with `-` for
+unmeasured phases. JSON also includes average returned results and total lazy
+index rebuilds. Exact percentiles are computed
+offline, so the report's memory use scales with the selected log sample.
+
+Establish separate cold/warm samples with representative document sizes and
+concurrency. Prioritize high cumulative self time and P95: repeated catalog loads
+may justify visibility-safe caching; repeated page classification/normalization
+may justify a bounded document-version cache or indexed candidate generation;
+lazy-index stalls may justify prewarming. Verify result/citation equivalence when
+changing retrieval, and use bounded parallelism only after measuring contention.
+Repeated vector-store dimension-validation calls may justify reusing validated
+instances with explicit configuration/collection invalidation.
+These spans locate latency but do not establish recall or answer quality.
+
 ## Runtime and deployment
 
 `HILO_CONFIG_PATH`, `HILO_HOME`, and `HILO_EXTENSIONS_CONFIG_PATH` take precedence

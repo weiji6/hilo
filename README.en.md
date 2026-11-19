@@ -200,6 +200,36 @@ Git history, local settings, runtime data, private infrastructure, and demo reco
 The exporter refuses to overwrite an existing destination. It distributes source;
 the snapshot contains no Git commit history.
 
+## Retrieval latency and tracing
+
+Backend services emit structured `HILO_RETRIEVAL` events by default. Spans cover
+catalog loading/filtering, document loading, body-page classification/ranking,
+FTS, vector embeddings/search, retry waits, and citations. Events include
+trace/parent-span identifiers, elapsed/self times, work/result counts, and outcomes,
+without query text, document content, or credentials.
+
+After rebuilding/restarting the backend and exercising representative queries:
+
+```bash
+docker compose -p hilo -f docker/compose.hilo.yaml logs --no-color --since 30m \
+  gateway langgraph > /tmp/hilo-retrieval.log
+cd backend
+uv run python -m src.community.knowledge_base.telemetry_report /tmp/hilo-retrieval.log
+uv run python -m src.community.knowledge_base.telemetry_report /tmp/hilo-retrieval.log --trace-id TRACE_ID
+```
+
+Reports include counts, average/P50/P95/max latency, cumulative self time,
+error/empty percentages, cache-hit/fallback percentages, and slow-call counts;
+`--json` exports the results. Use `--thread-id THREAD_ID` to follow separate tool
+traces in the same chat.
+ROOT rows measure individual retrieval/tool calls, excluding model generation
+and orchestration between calls. Nested spans must not be added to ROOT latency.
+Keep INFO logs enabled. Set `HILO_RETRIEVAL_SLOW_MS` (default `1000`) to adjust
+slow-call logging or `HILO_RETRIEVAL_TRACE_ENABLED=false` to disable events.
+Equivalent `DEER_FLOW_*` aliases remain supported. See
+[retrieval observability](docs/architecture.md#retrieval-observability) for metric
+definitions, trace correlation, and measurement-led optimization suggestions.
+
 ## Current scope
 
 Hilo provides document search, question answering, and research workflows as a

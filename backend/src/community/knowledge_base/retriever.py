@@ -9,6 +9,8 @@ from qdrant_client import QdrantClient, models
 from src.community.knowledge_base.catalog import filter_book_catalog_entries, list_book_catalog
 from src.community.knowledge_base.keyword_search_index import search_keyword_documents
 from src.community.knowledge_base.query_expansion import build_query_variants
+from src.community.knowledge_base.telemetry import observe, retrieval_attributes, retrieval_span
+from src.community.knowledge_base.vector_telemetry import TimedEmbeddings
 from src.config.knowledge_base_config import get_knowledge_base_config
 from src.reflection import resolve_variable
 
@@ -217,6 +219,7 @@ class KnowledgeBaseRetriever:
         query_variant_weight = float(result.get("query_variant_weight", 1.0) or 1.0)
         return base_score * SCOPE_BOOSTS.get(scope, 1.0) * SOURCE_KIND_BOOSTS.get(source_kind, 1.0) * query_variant_weight
 
+    @observe("vector.search_collection", count_result=True)
     def _search_collection(
         self,
         collection_name: str,
@@ -224,12 +227,14 @@ class KnowledgeBaseRetriever:
         doc_ids: list[str] | None = None,
         top_k: int | None = None,
     ) -> list[dict]:
-        client, embeddings = self._ensure_vector_runtime()
-        vector_store = QdrantVectorStore(
-            client=client,
-            collection_name=collection_name,
-            embedding=embeddings,
-        )
+        retrieval_attributes(fallback=False)
+        with retrieval_span("vector.initialize"):
+            client, embeddings = self._ensure_vector_runtime()
+            vector_store = QdrantVectorStore(
+                client=client,
+                collection_name=collection_name,
+                embedding=TimedEmbeddings(embeddings),
+            )
 
         qdrant_filter = None
         if doc_ids:
@@ -243,23 +248,26 @@ class KnowledgeBaseRetriever:
             )
 
         limit = top_k or self.config.retrieval.top_k
-        results = vector_store.similarity_search_with_score(
-            query,
-            k=limit,
-            filter=qdrant_filter,
-            score_threshold=self.config.retrieval.score_threshold,
-        )
+        with retrieval_span("vector.similarity_search"):
+            results = vector_store.similarity_search_with_score(
+                query,
+                k=limit,
+                filter=qdrant_filter,
+                score_threshold=self.config.retrieval.score_threshold,
+            )
 
         if not results and (self.config.retrieval.score_threshold or 0) > 0:
+            retrieval_attributes(fallback=True)
             # Fallback: keep the same collection/filter, but relax the threshold so
             # broad historical queries still surface candidate passages instead of
             # returning an empty tool result to the model.
-            results = vector_store.similarity_search_with_score(
-                query,
-                k=max(limit, MIN_PER_QUERY_TOP_K * 2),
-                filter=qdrant_filter,
-                score_threshold=0.0,
-            )
+            with retrieval_span("vector.threshold_fallback"):
+                results = vector_store.similarity_search_with_score(
+                    query,
+                    k=max(limit, MIN_PER_QUERY_TOP_K * 2),
+                    filter=qdrant_filter,
+                    score_threshold=0.0,
+                )
 
         formatted_results: list[dict] = []
         for doc, score in results:
@@ -396,7 +404,9 @@ class KnowledgeBaseRetriever:
 
         return selected
 
+    @observe("retriever.rank_deduplicate")
     def _prepare_ranked_results(self, results: list[dict], *, limit: int) -> tuple[list[dict], int]:
+        retrieval_attributes(candidate_count=len(results))
         for result in results:
             result["weighted_score"] = self._score_result(result)
 
@@ -405,6 +415,7 @@ class KnowledgeBaseRetriever:
         deduped_results.sort(key=lambda item: item.get("weighted_score", item.get("score", 0)), reverse=True)
         return self._select_diverse_results(deduped_results, limit=limit), len(deduped_results)
 
+    @observe("retriever.search", count_result=True)
     def search(
         self,
         query: str,
@@ -424,6 +435,7 @@ class KnowledgeBaseRetriever:
             scopes=enabled_scopes,
             folder_paths=folder_paths,
         )
+        retrieval_attributes(document_count=len(effective_doc_ids or []))
         if effective_doc_ids == []:
             logger.info(
                 "Knowledge search skipped: query=%r folder_paths=%s scopes=%s effective_doc_ids=0 elapsed_ms=%.1f",
@@ -474,6 +486,7 @@ class KnowledgeBaseRetriever:
         )
         return selected
 
+    @observe("retriever.qdrant", count_result=True)
     def search_qdrant(
         self,
         query: str,

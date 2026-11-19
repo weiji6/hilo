@@ -23,18 +23,23 @@ from src.community.knowledge_base.paragraph_store import (
     lookup_global_book_meta_by_filename,
 )
 from src.community.knowledge_base.structured_document import load_structured_document
+from src.community.knowledge_base.telemetry import observe, retrieval_attributes, retrieval_span
 from src.community.knowledge_base.user_store import build_user_doc_public_url, list_user_records
 from src.config.knowledge_base_config import get_knowledge_base_config
 
 
+@observe("document.load_payload")
 def _load_payload(doc_id: str, structured_path: str | None, *, global_scope: bool = True) -> dict | None:
     """Use the shared SQLite corpus only for global sources, then file fallback."""
+    retrieval_attributes(fallback=False)
     if global_scope:
         payload = load_structured_payload_from_db(doc_id)
         if payload is not None:
             return payload
     if structured_path:
-        return load_structured_document(Path(str(structured_path)))
+        retrieval_attributes(fallback=global_scope)
+        with retrieval_span("document.load_file"):
+            return load_structured_document(Path(str(structured_path)))
     return None
 
 
@@ -364,6 +369,7 @@ def _locate_user_document(user_id: str, doc_id: str | None, filename: str | None
     )
 
 
+@observe("document.load_fallback")
 def locate_document(
     thread_id: str | None,
     user_id: str | None = None,
@@ -382,6 +388,7 @@ def locate_document(
     return _locate_global_document(doc_id, filename)
 
 
+@observe("document.load")
 def locate_document_from_entry(entry: Any) -> LocatedDocument | None:
     """Build a LocatedDocument from a BookCatalogEntry without rescanning record files.
 
@@ -404,6 +411,7 @@ def locate_document_from_entry(entry: Any) -> LocatedDocument | None:
     )
 
 
+@observe("document.extract_pages", count_result=True)
 def extract_document_context(
     *,
     payload: dict[str, Any],
