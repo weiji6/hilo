@@ -1,6 +1,8 @@
+import { getBackendBaseURL } from "@/core/config";
 import {
   buildKnowledgePageImageURLForDocumentUrl,
   buildKnowledgeDocumentUrl,
+  resolveKnowledgeDocumentUrl,
   type KnowledgeFileInfo,
   type KnowledgeFolderSummary,
   type KnowledgeMetadataUpdateInput,
@@ -42,6 +44,7 @@ export type ManagedKnowledgeFile = {
   indexable?: boolean;
   documentUrl?: string | null;
   artifactUrl?: string | null;
+  originalAvailable?: boolean;
   extension?: string | null;
   previewFilename?: string | null;
   previewArtifactUrl?: string | null;
@@ -580,6 +583,25 @@ export function buildManagedFileReaderHref(file: ManagedKnowledgeFile) {
   return `/workspace/knowledge/view?${params.toString()}`;
 }
 
+export function buildManagedFileOriginalHref(file: ManagedKnowledgeFile, pdfPageNo?: number | null) {
+  if (file.originalAvailable === false) return null;
+  const documentUrl = file.documentUrl ?? file.artifactUrl;
+  if (!documentUrl) return null;
+
+  const href = resolveKnowledgeDocumentUrl(documentUrl)?.scope === "global" && documentUrl.startsWith("/")
+    ? `${getBackendBaseURL()}${documentUrl}`
+    : documentUrl;
+  return pdfPageNo ? `${href.split("#")[0]}#page=${pdfPageNo}` : href;
+}
+
+export function getManagedFileByline(file: ManagedKnowledgeFile) {
+  const format = file.extension?.replace(/^\./, "").toUpperCase();
+  return [file.author, file.publisher, format]
+    .map((value) => value?.trim())
+    .filter((value) => value && value.toLowerCase() !== "unknown")
+    .join(" · ");
+}
+
 export function buildKnowledgeSummary(
   globalFiles: KnowledgeFileInfo[],
   personalRecords: UserKnowledgeRecord[],
@@ -627,7 +649,7 @@ export function buildManagedFiles(params: {
     scope: "global",
     docId: file.doc_id ?? null,
     filename: file.filename,
-    title: file.filename.replace(/\.[^.]+$/, ""),
+    title: file.title?.trim() ? file.title.trim() : file.filename.replace(/\.[^.]+$/, ""),
     folderPath: `system:${getFileFolderPath(file)}`,
     folderDisplay: getFileFolderPath(file),
     size: file.size,
@@ -637,6 +659,7 @@ export function buildManagedFiles(params: {
     indexable: file.indexable,
     documentUrl: buildKnowledgeDocumentUrl("global", file.filename),
     artifactUrl: file.artifact_url,
+    originalAvailable: file.original_available,
     extension: file.extension,
     previewFilename: file.preview_filename,
     previewArtifactUrl: file.preview_artifact_url,
@@ -858,7 +881,7 @@ export function canEditManagedMetadata(file: ManagedKnowledgeFile) {
 
 export function getManagedFileCoverImageUrl(file: ManagedKnowledgeFile) {
   const extension = (file.extension ?? "").toLowerCase();
-  if (extension !== ".pdf" || !file.documentUrl) {
+  if (extension !== ".pdf" || !file.documentUrl || file.originalAvailable === false) {
     return null;
   }
 

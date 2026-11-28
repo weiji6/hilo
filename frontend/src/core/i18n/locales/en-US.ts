@@ -63,6 +63,11 @@ export const enUS: Translations = {
     failedToCopyToClipboard: "Failed to copy to clipboard",
     linkCopied: "Link copied to clipboard",
   },
+  wordExport: {
+    download: "Download Word",
+    downloading: "Generating Word document…",
+    failed: "Word download failed. Please try again.",
+  },
 
   // Input Box
   inputBox: {

@@ -50,6 +50,12 @@ export interface Translations {
     linkCopied: string;
   };
 
+  wordExport: {
+    download: string;
+    downloading: string;
+    failed: string;
+  };
+
   // Input Box
   inputBox: {
     placeholder: string;

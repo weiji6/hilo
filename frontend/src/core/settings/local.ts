@@ -9,8 +9,8 @@ export const DEFAULT_LOCAL_SETTINGS: LocalSettings = {
   },
   context: {
     model_name: undefined,
-    scenario: "research",
-    tier: "pro",
+    scenario: "qa",
+    tier: "ultra",
   },
   layout: {
     sidebar_collapsed: false,
@@ -23,15 +23,8 @@ export interface LocalSettings {
   notification: {
     enabled: boolean;
   };
-  context: Omit<
-    AgentThreadContext,
-    | "thread_id"
-    | "is_plan_mode"
-    | "thinking_enabled"
-    | "subagent_enabled"
-    | "qa_mode"
-    | "concise_answers"
-  > & {
+  context: {
+    model_name?: AgentThreadContext["model_name"];
     scenario: AgentScenario;
     tier: AgentTier;
   };
@@ -47,16 +40,14 @@ function migrateStoredContext(raw: unknown): LocalSettings["context"] {
   }
   const c = raw as Record<string, unknown>;
   const model_name =
-    typeof c.model_name === "string" || c.model_name === undefined
-      ? (c.model_name as string | undefined)
-      : base.model_name;
+    typeof c.model_name === "string" ? c.model_name : base.model_name;
   if (c.scenario === "research" || c.scenario === "qa") {
     const tier = c.tier === "ultra" ? "ultra" : "pro";
     return { model_name, scenario: c.scenario, tier };
   }
   const mode = c.mode as string | undefined;
-  let scenario: AgentScenario = "research";
-  let tier: AgentTier = "pro";
+  let scenario = base.scenario;
+  let tier = base.tier;
   if (mode === "flash" || mode === "thinking") {
     scenario = "qa";
     tier = mode === "flash" ? "ultra" : "pro";

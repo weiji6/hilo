@@ -16,7 +16,9 @@ from src.config.model_config import ModelConfig
 from src.config.sandbox_config import SandboxConfig
 from src.config.skills_config import SkillsConfig
 from src.config.subagents_config import load_subagents_config_from_dict
+from src.config.suggestions_config import SuggestionsConfig, set_suggestions_config
 from src.config.summarization_config import load_summarization_config_from_dict
+from src.config.task_memory_config import TaskMemoryConfig, set_task_memory_config
 from src.config.title_config import load_title_config_from_dict
 from src.config.tool_config import ToolConfig, ToolGroupConfig
 
@@ -42,6 +44,8 @@ class AppConfig(BaseModel):
     skills: SkillsConfig = Field(default_factory=SkillsConfig, description="Skills configuration")
     knowledge_base: KnowledgeBaseConfig = Field(default_factory=KnowledgeBaseConfig, description="Knowledge base configuration")
     domain: DomainProfile = Field(default_factory=DomainProfile, description="Domain instructions and retrieval adaptation")
+    suggestions: SuggestionsConfig = Field(default_factory=SuggestionsConfig)
+    task_memory: TaskMemoryConfig = Field(default_factory=TaskMemoryConfig)
     extensions: ExtensionsConfig = Field(default_factory=ExtensionsConfig, description="Extensions configuration (MCP servers and skills state)")
     model_config = ConfigDict(extra="allow", frozen=False)
 
@@ -121,6 +125,8 @@ class AppConfig(BaseModel):
 
         result = cls.model_validate(config_data)
         set_domain_profile(result.domain)
+        set_suggestions_config(result.suggestions)
+        set_task_memory_config(result.task_memory)
         return result
 
     @classmethod
@@ -254,3 +260,5 @@ def reset_app_config() -> None:
     global _app_config
     _app_config = None
     set_domain_profile()
+    set_suggestions_config()
+    set_task_memory_config()

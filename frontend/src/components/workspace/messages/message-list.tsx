@@ -11,6 +11,7 @@ import {
   extractContentFromMessage,
   extractPresentFilesFromMessage,
   extractTextFromMessage,
+  parseUploadedFiles,
   groupMessages,
   hasContent,
   hasPresentFiles,
@@ -21,16 +22,17 @@ import type { Subtask } from "@/core/tasks";
 import { useUpdateSubtask } from "@/core/tasks/context";
 import type { AgentThreadState } from "@/core/threads";
 import type { KnowledgeCitationRegistryItem } from "@/core/threads";
+import { env } from "@/env";
 import { cn } from "@/lib/utils";
 
 import { ArtifactFileList } from "../artifacts/artifact-file-list";
-import { StreamingIndicator } from "../streaming-indicator";
 
 import { MarkdownContent } from "./markdown-content";
 import { MessageGroup } from "./message-group";
 import { MessageListItem } from "./message-list-item";
 import { MessageListSkeleton } from "./skeleton";
 import { SubtaskCard } from "./subtask-card";
+import { SuggestedQuestions } from "./suggested-questions";
 
 function formatDuration(seconds: number): string {
   if (seconds < 60) return `${Math.round(seconds)}s`;
@@ -44,6 +46,7 @@ export function MessageList({
   threadId,
   thread,
   messagesOverride,
+  isSubmitting = false,
   citationRegistryOverride,
   paddingBottom = 160,
   runElapsedSeconds,
@@ -53,6 +56,7 @@ export function MessageList({
   thread: UseStream<AgentThreadState>;
   /** When set (e.g. from onFinish), use instead of thread.messages so SSE end shows complete state. */
   messagesOverride?: Message[];
+  isSubmitting?: boolean;
   /** Keep messages and citation registry from the same completed state snapshot. */
   citationRegistryOverride?: KnowledgeCitationRegistryItem[];
   paddingBottom?: number;
@@ -62,12 +66,24 @@ export function MessageList({
   const rehypePlugins = useRehypeSplitWordsIntoSpans(thread.isLoading);
   const updateSubtask = useUpdateSubtask();
   const messages = messagesOverride ?? thread.messages;
+  const latestQuestion = [...messages]
+    .reverse()
+    .find(
+      (message) =>
+        message.type === "human" &&
+        !extractTextFromMessage(message).includes("<task_memory_matches>"),
+    );
+  const question = latestQuestion
+    ? parseUploadedFiles(extractTextFromMessage(latestQuestion)).cleanContent.trim()
+    : "";
+  const latestQuestionIndex = latestQuestion ? messages.lastIndexOf(latestQuestion) : -1;
+  const awaitingReply =
+    (thread.isLoading || isSubmitting) &&
+    latestQuestion &&
+    !messages.slice(latestQuestionIndex + 1).some((message) => message.type === "ai");
   const citationRegistry =
-    citationRegistryOverride ??
-    (thread.values.knowledge_citation_registry as
-      | KnowledgeCitationRegistryItem[]
-      | undefined) ?? [];
-  if (thread.isThreadLoading) {
+    citationRegistryOverride ?? thread.values.knowledge_citation_registry ?? [];
+  if (thread.isThreadLoading && messages.length === 0) {
     return <MessageListSkeleton />;
   }
   return (
@@ -77,13 +93,32 @@ export function MessageList({
       <ConversationContent className="mx-auto w-full max-w-(--container-width-md) gap-8 pt-12">
         {groupMessages(messages, (group) => {
           if (group.type === "human" || group.type === "assistant") {
+            const message = group.messages[0]!;
+            const canDownload = group.type === "assistant" && env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY !== "true" && (
+              (!thread.isLoading && !isSubmitting) || messages.indexOf(message) < latestQuestionIndex
+            );
             return (
-              <MessageListItem
-                key={group.id}
-                message={group.messages[0]!}
-                isLoading={thread.isLoading}
-                citationRegistry={citationRegistry}
-              />
+              <div key={group.id} className="w-full">
+                <MessageListItem
+                  message={message}
+                  isLoading={thread.isLoading}
+                  citationRegistry={citationRegistry}
+                  wordExportThreadId={canDownload ? threadId : undefined}
+                />
+                {group.type === "assistant" &&
+                  group.messages[0] === messages.at(-1) && (
+                    <SuggestedQuestions
+                      threadId={threadId}
+                      messageId={group.id ?? "latest"}
+                      question={question}
+                      answer={extractTextFromMessage(group.messages[0]!)}
+                      enabled={
+                        env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY !== "true" &&
+                        !thread.isLoading && !thread.isThreadLoading && !isSubmitting
+                      }
+                    />
+                  )}
+              </div>
             );
           } else if (group.type === "assistant:clarification") {
             const message = group.messages[0];
@@ -225,8 +260,12 @@ export function MessageList({
             />
           );
         })}
-        {thread.isLoading && <StreamingIndicator className="my-4" />}
-        {!thread.isLoading && runElapsedSeconds != null && (
+        {awaitingReply && (
+          <p role="status" className={cn("text-muted-foreground py-1 text-sm", isSubmitting ? "self-end pr-4" : "self-start")}>
+            {isSubmitting ? "正在发送…" : "正在等待回复…"}
+          </p>
+        )}
+        {!thread.isLoading && !isSubmitting && runElapsedSeconds != null && (
           <div className="text-muted-foreground flex items-center gap-1.5 py-1 text-xs">
             <ClockIcon className="size-3.5" />
             <span>耗时 {formatDuration(runElapsedSeconds)}</span>

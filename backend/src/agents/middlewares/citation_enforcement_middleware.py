@@ -12,8 +12,9 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.types import ModelCallResult, ModelRequest, ModelResponse
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
-from src.agents.retrieval_policy import is_overview_question, overview_from_messages
+from src.agents.retrieval_policy import is_overview_question, is_user_turn_message, overview_from_messages
 from src.community.knowledge_base.citations import KNOWLEDGE_CITATION_REGISTRY_KEY
+from src.config.suggestions_config import get_suggestions_config
 from src.models.minimax_thinking import sanitize_minimax_anthropic_thinking_text
 
 logger = logging.getLogger(__name__)
@@ -104,7 +105,7 @@ def _stringify_content(content: object) -> str:
 
 def _latest_human_index(messages: list) -> int:
     for index in range(len(messages) - 1, -1, -1):
-        if isinstance(messages[index], HumanMessage):
+        if is_user_turn_message(messages[index]):
             return index
     return 0
 
@@ -345,19 +346,6 @@ def _available_citation_lines(messages: list, state: dict | None = None) -> list
     return lines
 
 
-def _resolve_citation_from_candidates(citation: str, messages: list, state: dict | None = None) -> str | None:
-    label = _extract_citation_inner_label(citation)
-    normalized_label = _normalize_citation_text(label)
-    candidates = _build_citation_candidates(messages, state)
-    if not candidates:
-        return None
-
-    for candidate in candidates:
-        if candidate.normalized_label == normalized_label:
-            return candidate.full_citation
-    return None
-
-
 def _consume_optional_markdown_link_target(text: str, start_index: int) -> int:
     index = start_index
     while index < len(text) and text[index] in {" ", "\t"}:
@@ -422,11 +410,8 @@ def _has_supported_body_citation(answer_body: str, messages: list, state: dict |
         return False
 
     candidates = _build_citation_candidates(messages, state)
-    if not candidates:
-        return False
-
-    candidate_set = {candidate.full_citation for candidate in candidates}
-    return all(citation in candidate_set or _resolve_citation_from_candidates(citation, messages, state) for citation in citations)
+    candidate_ids = {candidate.normalized_label for candidate in candidates}
+    return all(_normalize_citation_text(_extract_citation_inner_label(citation)) in candidate_ids for citation in citations)
 
 
 def _should_mark_ungrounded_answer(answer_body: str, messages: list, state: dict | None = None) -> bool:
@@ -764,7 +749,7 @@ class CitationEnforcementMiddleware(AgentMiddleware[AgentState]):
         is_ungrounded = _should_mark_ungrounded_answer(answer_body, request.messages, state)
 
         reference_section = "" if _is_refusal(answer_body) else _build_reference_section(answer_body)
-        suggestions = self._generate_suggested_questions_sync(
+        suggestions = [] if get_suggestions_config().mode != "inline" else self._generate_suggested_questions_sync(
             request=request,
             user_question=_latest_human_message(request.messages),
             answer_body=answer_body,
@@ -794,7 +779,7 @@ class CitationEnforcementMiddleware(AgentMiddleware[AgentState]):
         is_ungrounded = _should_mark_ungrounded_answer(answer_body, request.messages, state)
 
         reference_section = "" if _is_refusal(answer_body) else _build_reference_section(answer_body)
-        suggestions = await self._generate_suggested_questions_async(
+        suggestions = [] if get_suggestions_config().mode != "inline" else await self._generate_suggested_questions_async(
             request=request,
             user_question=_latest_human_message(request.messages),
             answer_body=answer_body,

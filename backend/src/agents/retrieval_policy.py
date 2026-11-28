@@ -52,16 +52,30 @@ def is_overview_question(text: str) -> bool:
     if not isinstance(text, str):
         return False
     text = text.strip()
+    if text.startswith("<uploaded_files>"):
+        return False
     # Default to bounded retrieval, rather than guessing depth from the topic's
     # breadth or enumerating all possible ways to ask for an overview.
     return bool(text) and not (_DEEP.search(text) or _CONTROL.fullmatch(text) or _ACTION.match(text))
 
 
+def is_user_turn_message(message: object) -> bool:
+    """A conversation turn starts with a user message, not an injected context block."""
+    if isinstance(message, HumanMessage):
+        content = message.content
+    elif isinstance(message, dict) and message.get("type", message.get("role")) in {"human", "user"}:
+        content = message.get("content", "")
+    else:
+        return False
+    return not isinstance(content, str) or not content.lstrip().startswith(
+        ("<task_memory_matches>", "<knowledge_directory_tree>",
+         "系统插入提示（不是用户的新问题）", "系统再次插入提示（不是用户的新问题）")
+    )
+
+
 def overview_from_messages(messages: list) -> bool:
     """Use only the latest user turn, never an earlier introductory question."""
     for message in reversed(messages):
-        if isinstance(message, HumanMessage):
-            return is_overview_question(message.content)
-        if isinstance(message, dict) and message.get("type", message.get("role")) in {"human", "user"}:
-            return is_overview_question(message.get("content", ""))
+        if is_user_turn_message(message):
+            return is_overview_question(message.content if isinstance(message, HumanMessage) else message.get("content", ""))
     return False

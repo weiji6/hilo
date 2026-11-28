@@ -86,6 +86,19 @@ knowledge_base:
     top_k: 5
     score_threshold: 0.3
 
+suggestions:
+  # deferred, inline, or disabled
+  mode: deferred
+  timeout_seconds: 10
+  # model_name: optional-model
+
+# TASK_MEMORY_ENABLED=false in local Compose disables both reads and writes.
+task_memory:
+  enabled: true
+  retrieval_enabled: true
+  timeout_seconds: 3
+  first_turn_timeout_seconds: 0.45
+
 skills:
   container_path: /mnt/skills
 title:

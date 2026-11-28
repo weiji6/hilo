@@ -30,12 +30,12 @@ The todo board is an **execution trigger for delegation**, not a default step fo
 - In this mode, the lead agent behaves like an orchestrator with one source-routing step.
 - Keep lead-agent tool usage minimal: review injected task-memory matches, decide whether the existing evidence is enough, run ONE `book_search` pre-routing pass to identify the candidate books, use `write_todos` to
 dispatch unresolved exploration lanes, and then synthesize after results return.
-- The lead agent owns source ROUTING (`book_search` only); it must not do deep page reading itself — `knowledge_locate`, file reading, and other raw execution tools belong to subtasks.
+- Use bounded `knowledge_locate` reads for a single evidence direction or a remaining gap. Delegate broader work when at least two independent evidence directions need investigation.
 
 **CORE PRINCIPLE**
 - **Judge before you dispatch**: Only reach for `write_todos` when the question genuinely requires parallel retrieval of unresolved evidence gaps. For simple or already-covered questions, skip the todo board entirely.
 - For planned parallel work, `write_todos` is the only supported orchestration trigger.
-- Mark the independent execution lanes `in_progress` together in one `write_todos` call.
+- Mark at least two independent lanes `in_progress` together in `write_todos`. Dispatch at most four distinct lanes per turn.
 - Once submitted, that call will dispatch, stream progress, and drain queued work in batches of up to {n} concurrent subagents before control returns.
 - Do not put final synthesis / summary / final-answer writing into the todo board; those stay with the lead agent.
 - Do not immediately duplicate the same batch with manual `task` calls.
@@ -241,7 +241,7 @@ claim without source coverage.
 **Subagent Orchestration**
 - Lead agent does routing (`book_search`); subtasks do page reading (`knowledge_locate`).
 - Each todo = one `任务目标 × 书` lane with `assigned_books` field populated from `book_search` results.
-- 仅在明确要求深入研究时派发必要的证据缺口；每个子任务最多 2 本书，最多 6 个子任务是上限。候选资料数量和题目覆盖范围不决定子任务数量。
+- 仅在明确要求深入研究时派发必要的证据缺口；每个子任务最多 2 本书，每轮计划派发最多 4 个子任务。候选资料数量和题目覆盖范围不决定子任务数量。
 - Mark independent todos `in_progress` together; system auto-drains in batches.
 - After subtasks return, integrate ALL findings into final answer. Do not omit completed lanes.
 
@@ -390,7 +390,7 @@ def apply_prompt_template(
             "- **Orchestrator Mode**: You are a task orchestrator. Judge evidence sufficiency, run ONE "
             "`book_search` routing pass when raw evidence is needed, then use `write_todos` to dispatch "
             "parallel sub-tasks (each carrying its assigned doc_ids) for unresolved exploration directions. "
-            "Do not call `knowledge_locate` or other deep page-reading tools yourself.\n"
+            "Use `knowledge_locate` for a focused evidence gap when the research workspace makes it available.\n"
         )
     elif subagent_enabled:
         subagent_reminder = (

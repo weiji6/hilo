@@ -1,5 +1,8 @@
+import type { Message } from "@langchain/langgraph-sdk";
 import type { NextRequest } from "next/server";
 
+import { findSavedAnswer } from "@/core/messages/answer-export";
+import type { KnowledgeCitationRegistryItem } from "@/core/threads";
 import { env } from "@/env";
 import { auth } from "@/server/better-auth";
 
@@ -365,6 +368,48 @@ function isThreadScopedPath(path: string[]) {
   );
 }
 
+async function downloadAnswerWord(request: NextRequest, threadId: string, messageId: string) {
+  if (request.method !== "GET") return jsonResponse({ message: "Method not allowed" }, 405);
+  try {
+    const session = await getAuthenticatedSession(request);
+    if (!session) return jsonResponse({ message: "Unauthorized" }, 401);
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(threadId) || !messageId) {
+      return jsonResponse({ message: "Answer not found" }, 404);
+    }
+
+    // Read the message and its citations from the same saved thread snapshot.
+    // Exports require existing ownership, including for old threads.
+    const { response, thread } = await fetchUpstreamThread(threadId);
+    if (!response.ok || !thread) {
+      return jsonResponse({ message: "Thread unavailable" }, response.status === 404 ? 404 : 502);
+    }
+    if (getMetadataRecord(thread).user_id !== session.user.id) return jsonResponse({ message: "Forbidden" }, 403);
+    const values = thread.values as { messages?: Message[]; knowledge_citation_registry?: KnowledgeCitationRegistryItem[] } | undefined;
+    const messages = Array.isArray(values?.messages) ? values.messages : [];
+    const answer = findSavedAnswer(messages, messageId, typeof thread.status === "string" ? thread.status : undefined);
+    if (!answer) return jsonResponse({ message: "Completed answer not found" }, 404);
+
+    const { buildAnswerWord } = await import("@/server/chat-word-export");
+    const { filename, bytes } = await buildAnswerWord({
+      ...answer,
+      registry: Array.isArray(values?.knowledge_citation_registry) ? values.knowledge_citation_registry : [],
+      origin: new URL(env.BETTER_AUTH_BASE_URL ?? request.nextUrl.origin).origin,
+    });
+    const encodedName = encodeURIComponent(filename).replace(/['()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+    return new Response(bytes, {
+      headers: {
+        "content-type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "content-disposition": `attachment; filename="answer.docx"; filename*=UTF-8''${encodedName}`,
+        "cache-control": "private, no-store",
+        "x-content-type-options": "nosniff",
+      },
+    });
+  } catch (error) {
+    console.error("Word export failed", { threadId, error });
+    return jsonResponse({ message: "Word export failed" }, 500);
+  }
+}
+
 async function proxyToLangGraph(request: NextRequest, path: string[]) {
   const startedAt = nowMs();
   const pathText = `/${path.join("/")}`;
@@ -485,6 +530,9 @@ async function proxyToLangGraph(request: NextRequest, path: string[]) {
 
 async function handleRequest(request: NextRequest, context: RouteContext) {
   const { path } = await context.params;
+  if (path.length === 5 && path[0] === "threads" && path[2] === "messages" && path[4] === "word") {
+    return downloadAnswerWord(request, path[1]!, path[3]!);
+  }
   return proxyToLangGraph(request, path);
 }
 

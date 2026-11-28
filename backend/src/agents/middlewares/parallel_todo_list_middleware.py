@@ -7,7 +7,7 @@ import logging
 import time
 import uuid
 from dataclasses import replace
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, NotRequired, TypedDict, cast, override
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.todo import WRITE_TODOS_SYSTEM_PROMPT, WRITE_TODOS_TOOL_DESCRIPTION
@@ -18,9 +18,9 @@ from langgraph.config import get_stream_writer
 from langgraph.runtime import Runtime
 from langgraph.types import Command
 from langgraph.typing import ContextT
-from typing_extensions import NotRequired, TypedDict, cast, override
 
 from src.agents.lead_agent.prompt import get_skills_prompt_section
+from src.agents.retrieval_policy import is_user_turn_message, overview_from_messages
 from src.agents.thread_state import ThreadState
 from src.community.knowledge_base.citations import (
     citation_registry_update_fragment,
@@ -31,13 +31,13 @@ from src.community.knowledge_base.reading_state import (
     COVERED_DOC_IDS_KEY,
     get_active_reading_state,
 )
-from src.agents.retrieval_policy import overview_from_messages
 from src.subagents import SubagentExecutor, get_subagent_config
 from src.subagents.executor import SubagentStatus, get_background_task_result
 from src.utils.error_logging import append_error_doc
 from src.utils.subtask_logging import log_subtask_event
 
 logger = logging.getLogger(__name__)
+MAX_RESEARCH_TASKS_PER_TURN = 4
 
 
 class AssignedBook(TypedDict):
@@ -93,10 +93,16 @@ class ParallelDispatchState(TypedDict):
     task_ids: list[str]
 
 
+class ResearchDispatchState(TypedDict):
+    turn: str | int | None
+    keys: list[str]
+
+
 class PlanningState(ThreadState):
     """Agent state carrying todo-board data."""
 
     todos: NotRequired[list[Todo] | None]
+    research_dispatch: NotRequired[ResearchDispatchState]
 
 
 def _clip_text(text: str, *, limit: int = 240) -> str:
@@ -264,7 +270,7 @@ def _build_task_prompt(todo: Todo) -> str:
         "主代理给你的具体任务说明如下：\n"
         f"{custom_prompt}\n\n"
         "强制检索规则：\n"
-        "1. 用分配的书目 doc_id 直接调 `knowledge_locate`，不要自己再调 `book_search`；\n"
+        '1. 用分配的书目 doc_id 直接调 `knowledge_locate`，不要自己再调 `book_search`；\n'
         "2. 禁止空调 `knowledge_locate`，也不要用书名代替 `doc_id`。如果收到 missing-doc-id 错误，用分配的原样 `doc_id` 重试一次；仍失败则写 `【证据不足】`；\n"
         "3. 所有检索完成后，**必须调用 `submit_task_result` 工具**来提交结果；citation 必须复制工具返回的编号标记。"
     )
@@ -354,12 +360,14 @@ class TodoListMiddleware(AgentMiddleware[PlanningState]):
         tool_description: str = WRITE_TODOS_TOOL_DESCRIPTION,
         subagent_enabled: bool = False,
         max_concurrent_subagents: int = 4,
+        on_demand: bool = False,
     ) -> None:
         super().__init__()
         self.system_prompt = system_prompt
         self.tool_description = tool_description
         self.subagent_enabled = subagent_enabled
         self.max_concurrent_subagents = max_concurrent_subagents
+        self.on_demand = on_demand
 
         @tool(description=self.tool_description)
         def write_todos(
@@ -436,7 +444,8 @@ class TodoListMiddleware(AgentMiddleware[PlanningState]):
                     todo[field] = cast(Any, value)
 
             if (
-                status in {"pending", "in_progress"}
+                not self.on_demand
+                and status in {"pending", "in_progress"}
                 and "task_id" not in raw
                 and existing_todo is not None
                 and raw.get("status") != existing_todo.get("status")
@@ -474,6 +483,7 @@ class TodoListMiddleware(AgentMiddleware[PlanningState]):
         runtime: Any,
         todos: list[Todo],
         tool_call_id: str,
+        requested_todos: list[Todo] | None = None,
     ) -> tuple[list[Todo], list[str], ParallelDispatchState]:
         dispatch_state: ParallelDispatchState = {
             "dispatched": False,
@@ -497,7 +507,7 @@ class TodoListMiddleware(AgentMiddleware[PlanningState]):
             )
             return todos, [], dispatch_state
 
-        queued_todos = [
+        queued_todos = requested_todos if requested_todos is not None else [
             todo for todo in todos if todo["status"] in {"in_progress", "pending"} and not todo.get("task_id")
         ]
         if not queued_todos:
@@ -957,11 +967,22 @@ class TodoListMiddleware(AgentMiddleware[PlanningState]):
                     tool_call_id=tool_call_id,
                     removed_todos=removed_synthesis_todos,
                 )
+        requested = None
+        dispatch_record = None
+        dispatch_note = None
+        if self.on_demand:
+            requested, dispatch_record, dispatch_note = self._research_dispatch_request(
+                runtime.state if runtime is not None else {}, normalized,
+            )
+
         normalized, summary_lines, dispatch_state = self._dispatch_parallel_todos(
             runtime=runtime,
             todos=normalized,
             tool_call_id=tool_call_id,
+            requested_todos=requested,
         )
+        if dispatch_note:
+            summary_lines.insert(0, dispatch_note)
         if removed_synthesis_todos:
             summary_lines.insert(
                 0,
@@ -975,6 +996,10 @@ class TodoListMiddleware(AgentMiddleware[PlanningState]):
             ),
             "messages": [ToolMessage(self._build_tool_message(normalized, summary_lines), tool_call_id=tool_call_id)],
         }
+        if dispatch_record is not None:
+            launched_ids = set(dispatch_state["todo_ids"])
+            dispatch_record["keys"].extend(self._research_task_key(todo) for todo in normalized if todo.get("id") in launched_ids)
+            update_payload["research_dispatch"] = dispatch_record
         # Explicitly sync citation registry so LangGraph channel update fires.
         update_payload.update(
             citation_registry_update_fragment(
@@ -982,6 +1007,47 @@ class TodoListMiddleware(AgentMiddleware[PlanningState]):
             )
         )
         return Command(update=update_payload)
+
+    @staticmethod
+    def _research_task_key(todo: Todo) -> str:
+        content = " ".join(todo["content"].casefold().split())
+        source_ids = sorted({book["doc_id"] for book in todo.get("assigned_books", [])})
+        return json.dumps([content, source_ids], ensure_ascii=False)
+
+    def _research_dispatch_request(
+        self, state: PlanningState, todos: list[Todo],
+    ) -> tuple[list[Todo], ResearchDispatchState, str | None]:
+        messages = state.get("messages", [])
+        turn = next(
+            (getattr(message, "id", None) or index for index, message in reversed(list(enumerate(messages))) if is_user_turn_message(message)),
+            None,
+        )
+        previous = state.get("research_dispatch") or {}
+        keys = list(previous.get("keys", [])) if previous.get("turn") == turn else []
+        record: ResearchDispatchState = {"turn": turn, "keys": keys}
+        remaining = max(0, MAX_RESEARCH_TASKS_PER_TURN - len(keys))
+        seen = set(keys)
+        queued = []
+        requested_count = 0
+        for todo in todos:
+            if todo["status"] != "in_progress" or todo.get("task_id"):
+                continue
+            requested_count += 1
+            key = self._research_task_key(todo)
+            if key in seen or len(queued) >= remaining:
+                todo["status"] = "pending"
+                continue
+            seen.add(key)
+            queued.append(todo)
+
+        if len(queued) < 2:
+            for todo in queued:
+                todo["status"] = "pending"
+            note = "当前可派发的独立任务少于两项。请使用 knowledge_locate 直接核对剩余证据，或根据现有证据作答。" if requested_count else None
+            return [], record, note
+
+        note = "已跳过重复任务或本轮额度外的任务。请直接核对剩余证据。" if requested_count > len(queued) else None
+        return queued, record, note
 
     @override
     def wrap_model_call(self, request, handler):

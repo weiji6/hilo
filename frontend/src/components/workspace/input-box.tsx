@@ -6,12 +6,9 @@ import {
   GraduationCapIcon,
   MessageCircleIcon,
   PaperclipIcon,
-  PlusIcon,
-  SparklesIcon,
   RocketIcon,
   ZapIcon,
 } from "lucide-react";
-import { useSearchParams } from "next/navigation";
 import {
   useCallback,
   useEffect,
@@ -22,10 +19,6 @@ import {
 
 import {
   PromptInput,
-  PromptInputActionMenu,
-  PromptInputActionMenuContent,
-  PromptInputActionMenuItem,
-  PromptInputActionMenuTrigger,
   PromptInputAttachment,
   PromptInputAttachments,
   PromptInputBody,
@@ -34,27 +27,18 @@ import {
   PromptInputSubmit,
   PromptInputTools,
   usePromptInputAttachments,
-  usePromptInputController,
   type PromptInputMessage,
 } from "@/components/ai-elements/prompt-input";
-import { ConfettiButton } from "@/components/ui/confetti-button";
-import {
-  DropdownMenuGroup,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-} from "@/components/ui/dropdown-menu";
 import { useI18n } from "@/core/i18n/hooks";
+import { useKnowledgeFiles } from "@/core/knowledge/hooks";
 import {
   buildMentionableKnowledgeMaterials,
   resolveSelectedMaterialsFromMentions,
 } from "@/core/knowledge/mentions";
-import { useKnowledgeFiles } from "@/core/knowledge/hooks";
 import type { SelectedMaterial } from "@/core/knowledge/selection";
 import { useUserKnowledgeRecords } from "@/core/knowledge/user-hooks";
-import type { Translations } from "@/core/i18n/locales/types";
 import { useModels } from "@/core/models/hooks";
-import type { AgentScenario, AgentTier } from "@/core/settings/local";
-import type { AgentThreadContext } from "@/core/threads";
+import type { AgentScenario, AgentTier, LocalSettings } from "@/core/settings/local";
 import { useEagerUpload } from "@/core/uploads";
 import { cn } from "@/lib/utils";
 
@@ -67,7 +51,6 @@ import {
   ModelSelectorName,
   ModelSelectorTrigger,
 } from "../ai-elements/model-selector";
-import { Suggestion, Suggestions } from "../ai-elements/suggestion";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -75,41 +58,10 @@ import {
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu";
 
-import { ModeHoverGuide } from "./mode-hover-guide";
 import { KnowledgeMentionTextarea } from "./knowledge-mention-textarea";
 import { Tooltip } from "./tooltip";
 
-type ContextShape = Omit<
-  AgentThreadContext,
-  | "thread_id"
-  | "is_plan_mode"
-  | "thinking_enabled"
-  | "subagent_enabled"
-  | "qa_mode"
-  | "concise_answers"
-> & {
-  scenario: AgentScenario;
-  tier: AgentTier;
-};
-
-function presetLabelKey(
-  scenario: AgentScenario,
-  tier: AgentTier,
-): keyof Pick<
-  Translations["inputBox"],
-  "researchProLabel" | "researchUltraLabel" | "qaProLabel" | "qaUltraLabel"
-> {
-  if (scenario === "research" && tier === "ultra") {
-    return "researchUltraLabel";
-  }
-  if (scenario === "qa" && tier === "pro") {
-    return "qaProLabel";
-  }
-  if (scenario === "qa" && tier === "ultra") {
-    return "qaUltraLabel";
-  }
-  return "researchProLabel";
-}
+type ContextShape = LocalSettings["context"];
 
 function PresetIcon({
   scenario,
@@ -159,7 +111,6 @@ export function InputBox({
   onStop?: () => void;
 }) {
   const { t } = useI18n();
-  const searchParams = useSearchParams();
   const [modelDialogOpen, setModelDialogOpen] = useState(false);
   const { models } = useModels();
   const knowledgeFilesQuery = useKnowledgeFiles();
@@ -223,16 +174,6 @@ export function InputBox({
     [onContextChange, context],
   );
 
-  const triggerLabel = useMemo(
-    () => t.inputBox[presetLabelKey(context.scenario, context.tier)],
-    [context.scenario, context.tier, t],
-  );
-
-  const isPreset = useCallback(
-    (scenario: AgentScenario, tier: AgentTier) =>
-      context.scenario === scenario && context.tier === tier,
-    [context.scenario, context.tier],
-  );
   // Eagerly upload files the moment they are added (drop or file-dialog).
   // This way files are already on the server by the time the user clicks send.
   const attachments = usePromptInputAttachments();
@@ -295,18 +236,28 @@ export function InputBox({
       </PromptInputBody>
       <PromptInputFooter className="flex">
         <PromptInputTools>
-          {/* TODO: Add more connectors here
-          <PromptInputActionMenu>
-            <PromptInputActionMenuTrigger className="px-2!" />
-            <PromptInputActionMenuContent>
-              <PromptInputActionAddAttachments
-                label={t.inputBox.addAttachments}
-              />
-            </PromptInputActionMenuContent>
-          </PromptInputActionMenu> */}
           <AddAttachmentsButton className="px-2!" />
-          {/* Mode Switcher Removed per scholarly redesign */}
-            {/* Mode Menu Content Removed */}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <PromptInputButton
+                disabled={Boolean(disabled) || status !== "ready" || isUploading}
+                aria-label={t.inputBox.mode}
+              >
+                <PresetIcon scenario={context.scenario} tier={context.tier} />
+                {context.scenario === "research" ? t.inputBox.researchScenario : t.inputBox.qaScenario}
+              </PromptInputButton>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuItem onSelect={() => handlePresetSelect("qa", "ultra")}>
+                {t.inputBox.qaScenario}
+                {context.scenario === "qa" && <CheckIcon className="ml-auto size-4" />}
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => handlePresetSelect("research", "pro")}>
+                {t.inputBox.researchScenario}
+                {context.scenario === "research" && <CheckIcon className="ml-auto size-4" />}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </PromptInputTools>
         <PromptInputTools>
           <ModelSelector
@@ -342,86 +293,16 @@ export function InputBox({
           </ModelSelector>
           <PromptInputSubmit
             className="rounded-sm bg-primary text-white hover:bg-primary/90 shadow-[2px_2px_0_rgba(126,51,46,0.2)] active:translate-x-0.5 active:translate-y-0.5 active:shadow-none transition-all"
-            disabled={disabled || isUploading}
+            disabled={Boolean(disabled) || isUploading}
             variant="ghost" // Using ghost to ignore parent outline variants
             status={isUploading ? "submitted" : status}
           />
         </PromptInputTools>
       </PromptInputFooter>
-      {/* Suggestions Removed per scholarly redesign */}
       {!isNewThread && (
         <div className="bg-background absolute right-0 -bottom-[17px] left-0 z-0 h-4"></div>
       )}
     </PromptInput>
-  );
-}
-
-function SuggestionList() {
-  const { t } = useI18n();
-  const { textInput } = usePromptInputController();
-  const handleSuggestionClick = useCallback(
-    (prompt: string | undefined) => {
-      if (!prompt) return;
-      textInput.setInput(prompt);
-      setTimeout(() => {
-        const textarea = document.querySelector<HTMLTextAreaElement>(
-          "textarea[name='message']",
-        );
-        if (textarea) {
-          const selStart = prompt.indexOf("[");
-          const selEnd = prompt.indexOf("]");
-          if (selStart !== -1 && selEnd !== -1) {
-            textarea.setSelectionRange(selStart, selEnd + 1);
-            textarea.focus();
-          }
-        }
-      }, 500);
-    },
-    [textInput],
-  );
-  return (
-    <Suggestions className="min-h-16 w-fit items-start">
-      <ConfettiButton
-        className="text-muted-foreground cursor-pointer rounded-full px-4 text-xs font-normal"
-        variant="outline"
-        size="sm"
-        onClick={() => handleSuggestionClick(t.inputBox.surpriseMePrompt)}
-      >
-        <SparklesIcon className="size-4" /> {t.inputBox.surpriseMe}
-      </ConfettiButton>
-      {t.inputBox.suggestions.map((suggestion) => (
-        <Suggestion
-          key={suggestion.suggestion}
-          icon={suggestion.icon}
-          suggestion={suggestion.suggestion}
-          onClick={() => handleSuggestionClick(suggestion.prompt)}
-        />
-      ))}
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Suggestion icon={PlusIcon} suggestion={t.common.create} />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start">
-          <DropdownMenuGroup>
-            {t.inputBox.suggestionsCreate.map((suggestion, index) =>
-              "type" in suggestion && suggestion.type === "separator" ? (
-                <DropdownMenuSeparator key={index} />
-              ) : (
-                !("type" in suggestion) && (
-                  <DropdownMenuItem
-                    key={suggestion.suggestion}
-                    onClick={() => handleSuggestionClick(suggestion.prompt)}
-                  >
-                    {suggestion.icon && <suggestion.icon className="size-4" />}
-                    {suggestion.suggestion}
-                  </DropdownMenuItem>
-                )
-              ),
-            )}
-          </DropdownMenuGroup>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </Suggestions>
   );
 }
 

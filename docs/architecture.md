@@ -61,6 +61,41 @@ requests may route sources once, dispatch scoped research lanes, and synthesize
 structured child results. The bounds limit orchestration work rather than truncate
 answers. Child agents receive the same domain instructions.
 
+The workspace starts new chats in ordinary QA. In deep research, explicitly
+activated todo batches require at least two distinct evidence directions. Hilo
+deduplicates by task description and assigned source IDs and dispatches at most
+four lanes per turn, two at a time in the workspace. The lead can read pages
+directly for a remaining gap. A grounded answer must resolve every inline citation
+against available evidence. When bounded retrieval returns typed pages, only
+citations for body pages returned in the current turn qualify.
+
+Optional prior-task recall uses two worker slots and waits at most 450 ms on a
+first turn and 3 s on later calls by default. Only a result received in time can
+update the live citation registry. `task_memory.enabled` controls recall and
+writes, while `task_memory.retrieval_enabled` controls recall alone. The legacy
+`TASK_MEMORY_ENABLED=false` setting still disables both. Local Compose disables
+prior-task memory.
+
+## Workspace browsing and answer export
+
+The workspace uses logical knowledge folders to browse original catalog metadata
+and summaries. The global listing API accepts `include_descendants=true`; the
+default still lists only direct children. Global PDF outlines read bookmarks or
+printed contents. The reader links to a physical page only when a bookmark or a
+unique PDF page label supplies a mapping.
+
+The Word route checks thread ownership and renders the selected completed answer
+and citation registry from the same saved thread snapshot. Markdown headings,
+lists and tables become native Word elements. The exporter uses citation registry
+links and keeps external links in the document without fetching their targets.
+
+Follow-up suggestions default to `deferred`. Once streaming finishes, the workspace
+uses the authenticated Next.js proxy to request suggestions from the internal
+gateway endpoint. It returns local suggestions for ordinary questions. For
+follow-ups requiring a model, it limits concurrent generation and uses a
+separate non-thinking request with a deadline. `inline` keeps suggestions in the answer and
+`disabled` turns them off.
+
 ## Retrieval observability
 
 `src/community/knowledge_base/telemetry.py` emits structured `HILO_RETRIEVAL`
@@ -153,8 +188,9 @@ may justify visibility-safe caching; repeated page classification/normalization
 may justify a bounded document-version cache or indexed candidate generation;
 lazy-index stalls may justify prewarming. Verify result/citation equivalence when
 changing retrieval, and use bounded parallelism only after measuring contention.
-Repeated vector-store dimension-validation calls may justify reusing validated
-instances with explicit configuration/collection invalidation.
+The server-mode retriever reuses up to 32 validated vector stores per configuration.
+`vector.initialize` reports cache hits. Restart the retriever service after changing
+a collection schema in place.
 These spans locate latency but do not establish recall or answer quality.
 
 ## Runtime and deployment

@@ -608,7 +608,7 @@ def test_search_collection_retries_without_threshold_when_first_pass_is_empty(mo
         retriever_module,
         "get_knowledge_base_config",
         lambda: SimpleNamespace(
-            qdrant=SimpleNamespace(collection_name="knowledge_base"),
+            qdrant=SimpleNamespace(mode="local", collection_name="knowledge_base"),
             retrieval=SimpleNamespace(top_k=3, score_threshold=0.3),
         ),
     )

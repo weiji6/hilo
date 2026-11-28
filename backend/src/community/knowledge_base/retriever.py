@@ -1,6 +1,8 @@
 import logging
 import re
 import time
+from collections import OrderedDict
+from threading import RLock
 
 from langchain_core.embeddings import Embeddings
 from langchain_qdrant import QdrantVectorStore
@@ -21,6 +23,8 @@ Module for retrieving documents from the knowledge base using Qdrant.
 logger = logging.getLogger(__name__)
 
 _retriever_instance = None
+_retriever_lock = RLock()
+_MAX_VALIDATED_STORES = 32
 DEFAULT_SEARCH_SCOPES = ("user", "thread", "global")
 MIN_RESULT_LIMIT = 6
 MIN_PER_QUERY_TOP_K = 4
@@ -203,6 +207,8 @@ class KnowledgeBaseRetriever:
         self.config = get_knowledge_base_config()
         self.client: QdrantClient | None = None
         self.embeddings: Embeddings | None = None
+        self._vector_stores: OrderedDict[str, QdrantVectorStore] = OrderedDict()
+        self._store_lock = RLock()
 
     def _ensure_vector_runtime(self) -> tuple[QdrantClient, Embeddings]:
         if self.client is None:
@@ -228,13 +234,22 @@ class KnowledgeBaseRetriever:
         top_k: int | None = None,
     ) -> list[dict]:
         retrieval_attributes(fallback=False)
-        with retrieval_span("vector.initialize"):
+        with retrieval_span("vector.initialize") as span, self._store_lock:
             client, embeddings = self._ensure_vector_runtime()
-            vector_store = QdrantVectorStore(
-                client=client,
-                collection_name=collection_name,
-                embedding=TimedEmbeddings(embeddings),
-            )
+            vector_store = self._vector_stores.get(collection_name)
+            span.set(cache_hit=vector_store is not None)
+            if vector_store is None:
+                vector_store = QdrantVectorStore(
+                    client=client,
+                    collection_name=collection_name,
+                    embedding=TimedEmbeddings(embeddings),
+                )
+                if self.config.qdrant.mode == "server":
+                    self._vector_stores[collection_name] = vector_store
+                    if len(self._vector_stores) > _MAX_VALIDATED_STORES:
+                        self._vector_stores.popitem(last=False)
+            else:
+                self._vector_stores.move_to_end(collection_name)
 
         qdrant_filter = None
         if doc_ids:
@@ -521,6 +536,7 @@ class KnowledgeBaseRetriever:
 def get_retriever() -> KnowledgeBaseRetriever:
     """Get the singleton retriever instance."""
     global _retriever_instance
-    if _retriever_instance is None:
-        _retriever_instance = KnowledgeBaseRetriever()
-    return _retriever_instance
+    with _retriever_lock:
+        if _retriever_instance is None or _retriever_instance.config != get_knowledge_base_config():
+            _retriever_instance = KnowledgeBaseRetriever()
+        return _retriever_instance

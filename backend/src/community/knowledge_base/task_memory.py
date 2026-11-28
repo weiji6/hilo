@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import logging
-import os
 import re
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import UTC, datetime
+from threading import BoundedSemaphore
 from time import sleep
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
@@ -23,8 +24,11 @@ from src.community.knowledge_base.retriever import get_embedding_model, get_qdra
 from src.community.knowledge_base.telemetry import observe, retrieval_outcome, retrieval_span
 from src.community.knowledge_base.vector_telemetry import TimedEmbeddings
 from src.config.knowledge_base_config import get_knowledge_base_config
+from src.config.task_memory_config import get_task_memory_config, task_memory_enabled
 
 logger = logging.getLogger(__name__)
+_search_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="task-memory-search")
+_search_slots = BoundedSemaphore(2)
 
 _EMBED_RETRY_ATTEMPTS = 3
 _EMBED_RETRY_DELAY_SECONDS = 2.0
@@ -37,10 +41,6 @@ TASK_MEMORY_TITLE_PARTIAL_BOOST = 0.05
 # If a historical result's citations come from ≤ this many distinct books, it is
 # considered "narrow" and must be supplemented with evidence from other sources.
 _NARROW_CITATION_BOOK_THRESHOLD = 2
-
-
-def _task_memory_enabled() -> bool:
-    return os.getenv("TASK_MEMORY_ENABLED", "true").strip().lower() not in {"0", "false", "no", "off"}
 
 
 def _count_distinct_books_in_citation_registry(registry: list[dict] | None) -> int:
@@ -258,6 +258,7 @@ def search_and_prepare_task_memory(
     target_state: dict[str, Any] | None,
     top_k: int = TASK_MEMORY_TOP_K,
     task_level: str | None = None,
+    first_turn: bool = False,
 ) -> list[dict[str, Any]]:
     """Search task memory and merge any saved citation registries into ``target_state``.
 
@@ -268,8 +269,28 @@ def search_and_prepare_task_memory(
     leaves the model with orphan citation numbers that the frontend cannot resolve.
     """
 
-    matches = search_task_memory(query, title=title, top_k=top_k, task_level=task_level)
-    return prepare_task_memory_matches_for_injection(matches, target_state=target_state)
+    config = get_task_memory_config()
+    if not task_memory_enabled() or not config.retrieval_enabled:
+        retrieval_outcome("disabled")
+        return []
+    if not _search_slots.acquire(blocking=False):
+        retrieval_outcome("rejected")
+        return []
+
+    timeout = min(config.timeout_seconds, config.first_turn_timeout_seconds) if first_turn else config.timeout_seconds
+    try:
+        future = _search_pool.submit(search_task_memory, query, title=title, top_k=top_k, task_level=task_level)
+    except RuntimeError:
+        _search_slots.release()
+        retrieval_outcome("rejected")
+        return []
+    future.add_done_callback(lambda _: _search_slots.release())
+    if not wait([future], timeout=timeout).done:
+        retrieval_outcome("error", error=TimeoutError())
+        return []
+
+    # A late search only owns its result. Only the calling thread can modify live citations.
+    return prepare_task_memory_matches_for_injection(future.result(), target_state=target_state)
 
 
 def _compact_query_for_storage(query: str, *, task_level: str) -> str:
@@ -398,7 +419,7 @@ def upsert_task_memory_record(
     status: str = "completed",
     raw_result: str | None = None,
 ) -> str | None:
-    if not _task_memory_enabled():
+    if not task_memory_enabled():
         return None
     normalized_title = normalize_task_title(title)
     normalized_summary = str(summary or "").strip()
@@ -473,7 +494,7 @@ def search_task_memory(
     top_k: int = TASK_MEMORY_TOP_K,
     task_level: str | None = None,
 ) -> list[dict[str, Any]]:
-    if not _task_memory_enabled():
+    if not task_memory_enabled() or not get_task_memory_config().retrieval_enabled:
         retrieval_outcome("disabled")
         return []
     normalized_query = str(query or "").strip()

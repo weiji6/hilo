@@ -2,11 +2,50 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 import src.tools as tools_module
 from src.agents.middlewares import parallel_todo_list_middleware as todo_module
 from src.subagents.config import SubagentConfig
+
+
+def test_on_demand_research_requires_two_distinct_explicit_tasks():
+    middleware = todo_module.TodoListMiddleware(subagent_enabled=True, on_demand=True)
+    todos = [
+        {"content": "读取第一份资料", "status": "in_progress"},
+        {"content": "读取第一份资料  ", "status": "in_progress"},
+        {"content": "读取第二份资料", "status": "pending"},
+    ]
+
+    queue, _, note = middleware._research_dispatch_request({}, todos)
+
+    assert queue == []
+    assert note is not None and "knowledge_locate" in note
+    assert all(todo["status"] == "pending" for todo in todos)
+
+
+def test_on_demand_research_limits_total_tasks_per_turn_and_resets_on_followup():
+    middleware = todo_module.TodoListMiddleware(subagent_enabled=True, on_demand=True)
+    already_started = [
+        middleware._research_task_key({"content": label, "status": "in_progress"}) for label in ("旧方向 A", "旧方向 B")
+    ]
+    state = {
+        "messages": [HumanMessage(content="跟进问题", id="turn-a")],
+        "current_task_human_index": 0,
+        "research_dispatch": {"turn": "turn-a", "keys": already_started},
+    }
+    labels = ["旧方向 A", "新方向 C", "新方向 D", "新方向 E"]
+    todos = [{"content": label, "status": "in_progress"} for label in labels]
+    queue, record, note = middleware._research_dispatch_request(state, todos)
+
+    assert [todo["content"] for todo in queue] == ["新方向 C", "新方向 D"]
+    assert record["keys"] == already_started
+    assert note is not None
+
+    state["messages"] = [HumanMessage(content="新问题", id="turn-b")]
+    queue, record, _ = middleware._research_dispatch_request(state, [{"content": label, "status": "in_progress"} for label in labels])
+    assert len(queue) == 4
+    assert record == {"turn": "turn-b", "keys": []}
 
 
 def test_write_todos_dispatches_parallel_batch_and_updates_todos(monkeypatch):

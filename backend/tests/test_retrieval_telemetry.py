@@ -260,7 +260,7 @@ def test_embedded_qdrant_search_traces_provider_validation_and_query(monkeypatch
         def embed_query(self, text):
             return [1.0, 0.0]
 
-    config = SimpleNamespace(qdrant=SimpleNamespace(collection_name="test"), retrieval=SimpleNamespace(top_k=1, score_threshold=0))
+    config = SimpleNamespace(qdrant=SimpleNamespace(mode="local", collection_name="test"), retrieval=SimpleNamespace(top_k=1, score_threshold=0))
     monkeypatch.setattr(module, "get_knowledge_base_config", lambda: config)
     client = QdrantClient(":memory:")
     try:

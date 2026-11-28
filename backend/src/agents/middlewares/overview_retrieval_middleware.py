@@ -3,9 +3,9 @@
 import re
 
 from langchain.agents.middleware import AgentMiddleware
-from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import SystemMessage, ToolMessage
 
-from src.agents.retrieval_policy import OVERVIEW_INSTRUCTION, overview_from_messages
+from src.agents.retrieval_policy import OVERVIEW_INSTRUCTION, is_user_turn_message, overview_from_messages
 from src.models import create_chat_model
 
 
@@ -22,7 +22,7 @@ class OverviewRetrievalMiddleware(AgentMiddleware):
             return request
         turn_tools = []
         for message in reversed(request.messages):
-            if isinstance(message, HumanMessage):
+            if is_user_turn_message(message):
                 break
             if isinstance(message, ToolMessage):
                 turn_tools.append(message.name)

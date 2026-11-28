@@ -72,10 +72,10 @@
 
 @theme {
   --font-sans:
-    var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif,
+    "Geist Variable", ui-sans-serif, system-ui, sans-serif,
     "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
   --font-serif:
-    var(--font-noto-serif-sc), ui-serif, Georgia, Cambria, "Times New Roman", Times, serif;
+    "Noto Serif SC Variable", ui-serif, Georgia, Cambria, "Times New Roman", Times, serif;
 
   --animate-pulse-slow: pulse-slow 8s ease-in-out infinite;
   @keyframes pulse-slow {

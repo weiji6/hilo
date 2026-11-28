@@ -63,6 +63,11 @@ export const zhCN: Translations = {
     failedToCopyToClipboard: "复制到剪贴板失败",
     linkCopied: "链接已复制到剪贴板",
   },
+  wordExport: {
+    download: "下载 Word",
+    downloading: "正在生成 Word…",
+    failed: "Word 下载失败，请重试。",
+  },
 
   // Input Box
   inputBox: {
@@ -92,8 +97,8 @@ export const zhCN: Translations = {
     qaUltraLabel: "问答 · Simplest",
     qaUltraDescription:
       "极简作答：最短文字、点到为止，非必要不用工具，适合日常问答",
-    researchScenario: "研究模型",
-    qaScenario: "问答模式",
+    researchScenario: "深度研究",
+    qaScenario: "普通问答",
     searchModels: "搜索模型...",
     surpriseMe: "小惊喜",
     surpriseMePrompt: "给我一个小惊喜吧",

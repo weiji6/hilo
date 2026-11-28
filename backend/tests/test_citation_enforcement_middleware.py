@@ -2,6 +2,7 @@
 
 from types import SimpleNamespace
 
+import pytest
 from langchain.agents.middleware.types import ModelRequest, ModelResponse
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
@@ -11,6 +12,15 @@ from src.agents.middlewares.citation_enforcement_middleware import (
     CitationEnforcementMiddleware,
 )
 from src.community.knowledge_base.citations import KNOWLEDGE_CITATION_REGISTRY_KEY
+from src.config.suggestions_config import SuggestionsConfig, get_suggestions_config, set_suggestions_config
+
+
+@pytest.fixture(autouse=True)
+def inline_suggestions():
+    previous = get_suggestions_config()
+    set_suggestions_config(SuggestionsConfig(mode="inline"))
+    yield
+    set_suggestions_config(previous)
 
 
 class _SuggestionModel:
@@ -265,3 +275,25 @@ class TestCitationEnforcementMiddleware:
         content = str(final_response.result[-1].content)
 
         assert UNGROUNDED_WARNING_MARKER in content
+
+
+@pytest.mark.parametrize("unsupported", ["2", "99"])
+def test_grounded_answer_retries_if_any_citation_is_not_current_body_evidence(unsupported):
+    middleware = CitationEnforcementMiddleware()
+    request = _build_request(question="What is the default value?")
+    request = request.override(messages=[
+        request.messages[0],
+        HumanMessage(content="<task_memory_matches>Injected historical context</task_memory_matches>"),
+        ToolMessage(
+            content=(
+                "### 整页 1: PDF 第7页\n页面类型: body\ncitation: [citation:1]\n正文\n"
+                "### 整页 2: PDF 第1页\n页面类型: toc\ncitation: [citation:2]\n导航"
+            ),
+            tool_call_id="pages",
+            name="knowledge_locate",
+        ),
+    ])
+    state = {KNOWLEDGE_CITATION_REGISTRY_KEY: [*_registry(), {"id": "2", "label": "目录"}]}
+    assert not middleware._needs_enforcement(_good_numbered_response(), request.messages, state)
+    mixed = ModelResponse(result=[AIMessage(content=f"正文[citation:1]，待核实信息[citation:{unsupported}]。")])
+    assert middleware._needs_enforcement(mixed, request.messages, state)

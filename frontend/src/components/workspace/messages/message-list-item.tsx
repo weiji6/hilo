@@ -12,6 +12,7 @@ import {
 } from "@/components/ai-elements/message";
 import { Badge } from "@/components/ui/badge";
 import { resolveArtifactURL } from "@/core/artifacts/utils";
+import { getExportableAnswer, UNGROUNDED_MARKER } from "@/core/messages/answer-export";
 import {
   extractContentFromMessage,
   extractReasoningContentFromMessage,
@@ -25,22 +26,24 @@ import { cn } from "@/lib/utils";
 
 import { CopyButton } from "../copy-button";
 
+import { DownloadWordButton } from "./download-word-button";
 import { MarkdownContent } from "./markdown-content";
-
-const UNGROUNDED_MARKER = "<!-- HISTORY_RAG_UNGROUNDED -->";
 
 export function MessageListItem({
   className,
   message,
   isLoading,
   citationRegistry,
+  wordExportThreadId,
 }: {
   className?: string;
   message: Message;
   isLoading?: boolean;
   citationRegistry?: KnowledgeCitationRegistryItem[];
+  wordExportThreadId?: string;
 }) {
   const isHuman = message.type === "human";
+  const showWordDownload = wordExportThreadId && message.id && getExportableAnswer(message);
   return (
     <AIElementMessage
       className={cn("group/conversation-message relative w-full", className)}
@@ -54,8 +57,12 @@ export function MessageListItem({
       />
       <MessageToolbar
         className={cn(
-          isHuman ? "-bottom-9 justify-end" : "-bottom-8",
-          "absolute right-0 left-0 z-20 opacity-0 transition-opacity delay-200 duration-300 group-hover/conversation-message:opacity-100",
+          showWordDownload
+            ? "mt-0 px-4"
+            : cn(
+              isHuman ? "-bottom-9 justify-end" : "-bottom-8",
+              "absolute right-0 left-0 z-20 opacity-0 transition-opacity delay-200 duration-300 group-hover/conversation-message:opacity-100 focus-within:opacity-100",
+            ),
         )}
       >
         <div className="flex gap-1">
@@ -66,6 +73,9 @@ export function MessageListItem({
               ""
             }
           />
+          {showWordDownload && wordExportThreadId && message.id && (
+            <DownloadWordButton threadId={wordExportThreadId} messageId={message.id} />
+          )}
         </div>
       </MessageToolbar>
     </AIElementMessage>

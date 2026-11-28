@@ -32,6 +32,11 @@ Hilo's reusable layer is separate from the subject matter. The technical-documen
 example includes synthetic source documents; the fiscal-history profile demonstrates
 how domain rules can be expressed as configuration, without shipping books.
 
+The workspace supports folder and descendant browsing, document summaries, and PDF
+outlines with verified page links. Signed-in users can export completed answers to
+Word with editable tables and source links. Follow-up questions are requested
+after streaming by default and can be configured with `suggestions.mode`.
+
 ## Quick start
 
 Requires **Docker with Compose**, Git, and Python 3.12+ for the setup helper.

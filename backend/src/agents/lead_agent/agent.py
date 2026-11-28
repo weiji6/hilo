@@ -14,6 +14,7 @@ from src.agents.middlewares.knowledge_checkpoint_middleware import KnowledgeChec
 from src.agents.middlewares.knowledge_directory_middleware import KnowledgeDirectoryMiddleware
 from src.agents.middlewares.memory_middleware import MemoryMiddleware
 from src.agents.middlewares.output_aware_summarization_middleware import OutputAwareSummarizationMiddleware
+from src.agents.middlewares.overview_retrieval_middleware import OverviewRetrievalMiddleware
 from src.agents.middlewares.parallel_todo_list_middleware import TodoListMiddleware
 from src.agents.middlewares.subagent_limit_middleware import SubagentLimitMiddleware
 from src.agents.middlewares.task_memory_middleware import TaskMemoryMiddleware
@@ -21,7 +22,6 @@ from src.agents.middlewares.thread_data_middleware import ThreadDataMiddleware
 from src.agents.middlewares.title_middleware import TitleMiddleware
 from src.agents.middlewares.uploads_middleware import UploadsMiddleware
 from src.agents.middlewares.view_image_middleware import ViewImageMiddleware
-from src.agents.middlewares.overview_retrieval_middleware import OverviewRetrievalMiddleware
 from src.agents.thread_state import ThreadState
 from src.config.app_config import get_app_config
 from src.config.summarization_config import get_summarization_config
@@ -155,10 +155,10 @@ This tool is designed for complex objectives that require systematic tracking:
 - Add new tasks discovered during implementation
 - Don't be afraid to revise the todo list as you learn more
 - Before you create a retrieval todo board, first review any injected task-memory matches to see whether prior main-task/subtask results already cover the question
-- For historical / knowledge-base retrieval, the lead agent runs one `book_search` routing pass, then writes todo items that pair an information need (stage, actor, institution, mechanism, evidence gap) with the specific `doc_id`(s) assigned from that pass.
+- Run one `book_search` routing pass. Pair each evidence direction with exact source IDs from that pass.
 - If injected evidence is insufficient, run the `book_search` routing pass and dispatch the unresolved exploration directions — each carrying its assigned doc_ids — to subtasks.
-- **研究范围原则**：普通知识问题直接限量读页回答；仅对明确要求深入研究的证据缺口派发最少数量的子任务。每个子任务最多 2 本书、总共最多 6 个是上限，候选书多不能成为扩增任务的理由。
-- If subagent mode is available and several exploration directions can be searched independently, mark multiple `任务目标 / 探索方向` todo items `in_progress` in one `write_todos` call; that call is what dispatches and waits for the parallel subagent batch
+- **研究范围原则**：普通知识问题直接限量读页回答；仅对明确要求深入研究的证据缺口派发最少数量的子任务。每个子任务最多 2 本书、每轮最多 4 个，候选书多不能成为扩增任务的理由。
+- Mark at least two independent evidence directions `in_progress` in one `write_todos` call to dispatch and await their results.
 - Do NOT add `总结` / `汇总` / `整合` / `写最终答案` 这类收尾任务到 todo board；子任务结果回到主任务后，由主任务自行综合
 {parallel_hint}
 
@@ -226,12 +226,11 @@ If blocked, keep the task as `in_progress` and create a new task describing what
 - Mark tasks complete IMMEDIATELY after finishing (don't batch completions)
 - Remove tasks that are no longer relevant
 - Before creating retrieval todos, review any injected task-memory matches for reusable prior task results; if they do not cover the task, dispatch subtasks for the missing exploration directions
-- For historical or knowledge-base retrieval tasks, prefer todo items like `查盛宣怀的晚清实业财政活动` or `核对北洋时期财政收入结构` instead of vague items like `继续检索`
+- Write todo items that name the exact evidence to verify and the expected result.
 - Do not include terminal synthesis items such as `汇总结论` / `整合证据` / `撰写最终答案` in the todo board; the board should only contain delegated execution lanes
-- Pair each historical retrieval todo with the specific `doc_id`(s) assigned from the lead agent's `book_search` routing pass, so the subtask can go straight to `knowledge_locate`
-- If subagent mode is enabled and the evidence gaps are independent enough, move several pending exploration items to `in_progress` together in one `write_todos` call; the system will run that parallel batch and return findings before you continue
-- **IMPORTANT**: When you write the todo list, mark your first task(s) or first parallel batch as `in_progress` immediately
-- **IMPORTANT**: Unless all tasks are completed, always have at least one task `in_progress` to show progress
+- Pair each retrieval todo with the exact `doc_id`(s) assigned from the lead agent's `book_search` routing pass, so the subtask can go straight to `knowledge_locate`
+- A `write_todos` batch returns findings before you continue.
+- In research mode, mark at least two independent evidence tasks as `in_progress` together to dispatch them. Use direct source reading for a single remaining gap.
 {parallel_hint}
 
 Being proactive with task management demonstrates thoroughness and ensures all requirements are completed successfully.
@@ -244,6 +243,7 @@ Being proactive with task management demonstrates thoroughness and ensures all r
         tool_description=tool_description,
         subagent_enabled=subagent_enabled,
         max_concurrent_subagents=max_concurrent_subagents,
+        on_demand=subagent_enabled,
     )
 
 
@@ -325,7 +325,7 @@ def _build_middlewares(config: RunnableConfig, model_name: str | None):
 
     # Scope the final model request after TodoList and enforcement wrappers have
     # injected their prompts, so bounded turns cannot inherit research demands.
-    middlewares.append(OverviewRetrievalMiddleware(model_name=model_name, orchestrator_only=subagent_enabled))
+    middlewares.append(OverviewRetrievalMiddleware(model_name=model_name, orchestrator_only=subagent_enabled and not is_plan_mode))
     # ClarificationMiddleware should always be last
     middlewares.append(ClarificationMiddleware())
     return middlewares
@@ -354,7 +354,7 @@ def make_lead_agent(config: RunnableConfig):
     lead_allowed_tool_names = None
     if use_minimal_lead_tools:
         lead_allowed_tool_names = set(LEAD_ORCHESTRATOR_TOOL_NAMES)
-        # Registered for introductory direct reading; hidden during research.
+        # The lead uses bounded page reads for direct questions and remaining research gaps.
         lead_allowed_tool_names.add("knowledge_locate")
         if allow_direct_task_tool:
             lead_allowed_tool_names.add("task")
